@@ -37,6 +37,7 @@ static int resolving,yres; /* 1 asking /player for the address of video vid, 2 a
 static char vid[12],query[100]; static int qpage;
 static char head[1536]; static unsigned hlen; static int body,tries;
 int is_music; char track_title[44],track_by[28],track_next[64];
+static int queued_now; /* this song came from the queue, not from the list */
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list (or picoos) */
@@ -238,6 +239,26 @@ static const char *saved_rows(void){
     const char *at=(const char*)IN_FLASH(RET_AT);
     return !memcmp(at,"RET2",4)&&memchr(at+FLASH_PAGE_SIZE,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE)?at+FLASH_PAGE_SIZE:NULL;
 }
+static const char *queue(void){ const char *at=(const char*)IN_FLASH(QUE_AT); return !memcmp(at,"QUE1",4)?at:NULL; }
+static void play_queued(void){ /* the first waiting row, if there is one */
+    const char *q=queue(); if(!q)return;
+    const char *rows=q+FLASH_PAGE_SIZE; if(!memchr(rows,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE))return;
+    const char *end=strchr(rows,'\n'),*tab=end?memchr(rows,'\t',(size_t)(end-rows)):NULL; if(!tab||end-rows>=180||end-tab-1>=64)return;
+    char link[64]; track_copy(link,sizeof link,tab+1,end);
+    multicore_reset_core1(); /* the video is over: the ring is free to build the sector in */
+    unsigned char *page=ring; _Static_assert(RING>=FLASH_SECTOR_SIZE,"ring"); memset(page,0,FLASH_SECTOR_SIZE); memcpy(page,"QUE1",4);
+    unsigned n=(unsigned)(end+1-rows); memcpy(page+4,rows,n);
+    /* a second queued song in a row keeps the way back to the list */
+    const char *resume=track_next; const char *old=memchr(q+4,'\n',FLASH_PAGE_SIZE-4);
+    if(old&&queued_now)resume=old+1;
+    size_t rn=strnlen(resume,63); if(4+n+rn<FLASH_PAGE_SIZE)memcpy(page+4+n,resume,rn);
+    strcpy((char*)page+FLASH_PAGE_SIZE,end+1);
+    printf("\033]7777;snd;%s\007",link); sleep_ms(50);
+    uint32_t irq=save_and_disable_interrupts();
+    flash_range_erase(QUE_AT,FLASH_SECTOR_SIZE); flash_range_program(QUE_AT,page,FLASH_SECTOR_SIZE);
+    restore_interrupts(irq);
+    restart("URL1",link,strlen(link));
+}
 static void step(int how){
     const char *rows=saved_rows(); if(!rows)return;
     char link[64]; track_step(rows,vid,how,time_us_32()>>3,link,sizeof link);
@@ -245,6 +266,7 @@ static void step(int how){
 }
 void stream_next(void){
     if(!is_music){ if(track_next[0])play(track_next); return; }
+    play_queued();
     if(MODES&4)step(TRACK_SHUFFLE);
     if(track_next[0])play(track_next);
     if((MODES&3)==2)step(TRACK_FIRST);
@@ -312,6 +334,13 @@ static void remember(void){ /* this video's words and the next one's link, from 
     const char *at=(const char*)IN_FLASH(RET_AT),*rows=at+FLASH_PAGE_SIZE; char len[12];
     if(!memcmp(at,"RET2",4)&&memchr(rows,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE))
         track_find(rows,vid,track_title,sizeof track_title,track_by,sizeof track_by,len,sizeof len,track_next,sizeof track_next);
+    const char *q=(const char*)IN_FLASH(QUE_AT),*end=!memcmp(q,"QUE1",4)?memchr(q+4,'\n',FLASH_PAGE_SIZE-4):NULL;
+    if(!track_title[0]&&end&&end-q>15&&!memcmp(end-11,vid,11)){
+        static char row[200]; unsigned n=(unsigned)(end+1-(q+4)); if(n>=sizeof row)return;
+        memcpy(row,q+4,n); row[n]=0;
+        track_find(row,vid,track_title,sizeof track_title,track_by,sizeof track_by,len,sizeof len,track_next,sizeof track_next);
+        track_copy(track_next,sizeof track_next,end+1,end+1+strnlen(end+1,63)); queued_now=1;
+    }
 }
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
