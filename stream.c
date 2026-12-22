@@ -103,10 +103,13 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
     pbuf_free(p); __sev(); return ERR_OK;
 }
 static err_t connected(void *a,struct altcp_pcb *c,err_t e){
-    char *req=malloc(4096); if(!req){memfull++; return ERR_MEM;} /* lwip drops the connection; stream_poll tries again */
-    int n=resolving==1?ytp_request(req,4096,vid):resolving==2?yts_request(req,4096,query):snprintf(req,4096,"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: pico\r\nRange: bytes=%u-\r\nConnection: close\r\n\r\n",path,host,got);
-    int bad=n<=0||n>=4096||altcp_write(c,req,n,TCP_WRITE_FLAG_COPY)||altcp_output(c);
-    free(req); if(bad)end("send");
+    static char small[2800]; /* the video address is long, but a static buffer cannot fail (a failed malloc here made lwip free a pbuf twice) */
+    char *req=small; unsigned cap=sizeof small;
+    if(resolving){req=malloc(4096); cap=4096; if(!req)end("memory");}
+    int n=resolving==1?ytp_request(req,cap,vid):resolving==2?yts_request(req,cap,query):snprintf(req,cap,"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: pico\r\nRange: bytes=%u-\r\nConnection: close\r\n\r\n",path,host,got);
+    int bad=n<=0||n>=(int)cap||altcp_write(c,req,n,TCP_WRITE_FLAG_COPY)||altcp_output(c);
+    if(req!=small)free(req);
+    if(bad)end("send");
     return ERR_OK;
 }
 static void broken(void *a,err_t e){pcb=NULL; printf("connection error %d\n",e);}
