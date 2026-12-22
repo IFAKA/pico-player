@@ -152,12 +152,12 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
         spi_write_blocking(spi0,px,n); gpio_put(CS,1);
     }
 }
-void status(const char *t){ /* centred above the picture, 20 letters at most */
-    char b[21]; snprintf(b,sizeof b,"%-20s",t); text(40,4,2,b,0xFFE0);
+void status(const char *t){ /* right of the clock under the picture, 10 letters at most */
+    char b[11]; snprintf(b,sizeof b,"%-10s",t); text(256,184,1,b,0xFFE0);
 }
 static uint32_t stack1[2048];
 void lcd_bar(int done,int total,int colour){ /* progress along the bottom; colour 0 = clear the screen */
-    int w=colour?(int)((long long)done*320/total):320,y=colour?220:0,h=colour?8:240;
+    int w=colour?(int)((long long)done*320/total):320,y=colour?194:0,h=colour?4:240;
     if(!w)return;
     uint8_t col[4]={0,0,(w-1)>>8,(w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C,px[2]={colour>>8,colour};
     lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
@@ -171,7 +171,7 @@ void back_to_os(void){
 }
 void check_quit(void){if(getchar_timeout_us(0)=='q')back_to_os();}
 /* The bar along the bottom: where we are in the video (white), or that the picture waits for data (yellow). */
-static uint64_t t0; static int stalled,hinted; static unsigned lastsec=~0u;
+static uint64_t t0; static int stalled,hinted; static unsigned hint_off; static unsigned lastsec=~0u;
 static void bar(unsigned ms,int colour){
     if(!totalms||ms>totalms){lcd_bar(1,1,colour); return;}
     lcd_bar(1,1,0x2104); lcd_bar(ms?ms:1,totalms,colour);
@@ -201,12 +201,13 @@ static void pause_play(void){
 }
 static void clock_line(void){ /* position / length, and the bar, once a second; the keys, once */
     unsigned ms=shown_ms(),sec=ms/1000;
-    if(!hinted){hinted=1; text(16,230,1,can_return?"space pause   arrows jump   b list   q quit":"space pause   arrows jump   q quit",0x8410);}
+    if(hint_off&&sec>=hint_off){hint_off=0; text(4,204,1,"                                            ",0);}
+    if(!hinted){hinted=1; hint_off=sec+6; text(4,204,1,can_return?"space pause   arrows jump   b list   q quit":"space pause   arrows jump   q quit",0x8410);}
     if(sec==lastsec)return;
     lastsec=sec; char b[21],t[21];
     if(totalms)snprintf(t,sizeof t,"%u:%02u / %u:%02u",sec/60,sec%60,totalms/60000,totalms/1000%60);
     else snprintf(t,sizeof t,"%u:%02u",sec/60,sec%60);
-    snprintf(b,sizeof b,"%-20s",t); text(16,206,2,b,0xFFFF);
+    snprintf(b,sizeof b,"%-20s",t); text(4,184,1,b,0xFFFF);
     if(totalms&&ms<=totalms)lcd_bar(ms?ms:1,totalms,0xFFFF);
 }
 static void keys(void){ /* space pauses; left and right jump 10 s, down and up 60 s; q stops */
@@ -252,8 +253,8 @@ int main(void){
         at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
         if(now>at+20000){late++; if(now>at+200000)t0+=now-at;} else while(time_us_64()<at)stream_poll();
         for(int x=0;x<OW;x++)xs[x]=x*fw/OW;
-        /* window 320x180, centred, then raw pixels */
-        uint8_t col[4]={0,0,(OW-1)>>8,(OW-1)&255},row[4]={0,24,0,24+OH-1},wr=0x2C;
+        /* window 320x180 at the top, then raw pixels */
+        uint8_t col[4]={0,0,(OW-1)>>8,(OW-1)&255},row[4]={0,0,0,OH-1},wr=0x2C;
         lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
         gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
         uint64_t a=time_us_64(); show(dma);
