@@ -104,7 +104,7 @@ static void pin_push(int x,int y,int w){ /* pline, the screen takes the high byt
     lcd_blit(x,y,w,1,(const uint8_t*)pline);
 }
 static void busy(const char *s){ text(2,2,1,s,0xFFFF); }
-static struct {int x,y,w,h,sx,sy,ow,oh,tw,th,vx,vy,next;} v; /* where on screen, what of the picture */
+static struct {int x,y,w,h,sx,sy,ow,oh,tw,th,vx,vy,next,x0,x1,y1,den;} v; /* where on screen, what of the picture */
 static void cell_row(void *u,int y,const uint16_t *p){ cyw43_arch_poll(); memcpy(pline,p,v.w*2); pin_push(v.x,v.y+y-v.sy,v.w); }
 #define CW 104
 #define CH 112
@@ -132,9 +132,9 @@ static void cell_pic(int i,int at){ /* the middle of picture `at` in cell i */
 /* one row of the decoded picture: every screen row that comes from it */
 static void view_row(void *u,int y,const uint8_t *yy,const uint8_t *cb,int hb,const uint8_t *cr,int hr,int off){
     cyw43_arch_poll(); /* the radio is only served when asked */
-    for(;v.next<v.h&&(v.vy+v.next)*v.oh/v.th<=y;v.next++){
+    for(;v.next<v.y1&&(v.vy+v.next)*v.oh/v.th<=y;v.next++){
         uint8_t *to=FY+v.next*320;
-        for(int i=0;i<v.w;i++){
+        for(int i=v.x0;i<v.x1;i++){
             int x=(v.vx+i)*v.ow/v.tw-v.sx; to[i]=yy[x];
             if(!((i|v.next)&1)){
                 int at=v.next/2*160+i/2;
@@ -148,14 +148,44 @@ static void view_show(void){ /* the frame, to the screen */
     if(v.y){rect(0,0,320,v.y,0); rect(0,v.y+v.h,320,240-v.y-v.h,0);}
     for(int y=0;y<v.h;y++){
         const uint8_t *yy=FY+y*320,*cb=FCB+y/2*160,*cr=FCR+y/2*160;
-        for(int x=0;x<v.w;x++){
-            int Y=yy[x],b=cb[x/2]-128,c=cr[x/2]-128;
-            int r=Y+((91881*c)>>16),g=Y-((22554*b+46802*c)>>16); b=Y+((116130*b)>>16);
-            r=r<0?0:r>255?255:r; g=g<0?0:g>255?255:g; b=b<0?0:b>255?255:b;
-            pline[x]=(uint16_t)((r&0xF8)<<8|(g&0xFC)<<3|b>>3);
+        for(int x=0;x<v.w;x+=2){ /* one colour for two dots */
+            int b=cb[x/2]-128,c=cr[x/2]-128,dr=(91881*c)>>16,dg=(22554*b+46802*c)>>16,db=(116130*b)>>16;
+            for(int i=x;i<x+2&&i<v.w;i++){
+                int r=yy[i]+dr,g=yy[i]-dg,bl=yy[i]+db;
+                r=r<0?0:r>255?255:r; g=g<0?0:g>255?255:g; bl=bl<0?0:bl>255?255:bl;
+                pline[i]=(uint16_t)((r&0xF8)<<8|(g&0xFC)<<3|bl>>3);
+            }
         }
         pin_push(v.x,v.y+y,v.w);
     }
+}
+/* the dots x0..x1-1, y0..y1-1 of the view, into the frame */
+static int view_decode(int x0,int y0,int x1,int y1){
+    v.x0=x0; v.x1=x1; v.next=y0; v.y1=y1;
+    v.sx=(v.vx+x0)*v.ow/v.tw; v.sy=(v.vy+y0)*v.oh/v.th;
+    int sw=(v.vx+x1-1)*v.ow/v.tw-v.sx+1,sh=(v.vy+y1-1)*v.oh/v.th-v.sy+1;
+    return pj_draw_ycc(file,file_len,IDX,v.den,v.sx,v.sy,sw,sh,pictures+FRAME,ARENA-FRAME,view_row,0);
+}
+/* One step towards (tx,ty), along one side: what stays is moved in the frame, only the new strip is decoded. All
+ * positions are even, so the colours (one for 2x2) move with their dots. */
+#define STEP 16
+static int view_slide(int tx,int ty){
+    int dx=tx-v.vx,dy=dx?0:ty-v.vy;
+    dx=dx>STEP?STEP:dx<-STEP?-STEP:dx; dy=dy>STEP?STEP:dy<-STEP?-STEP:dy;
+    int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
+    for(int y=0;ax&&y<v.h;y++){
+        uint8_t *p=FY+y*320; memmove(p+(dx<0?ax:0),p+(dx>0?ax:0),v.w-ax);
+        if(y&1)continue;
+        for(uint8_t *c=FCB+y/2*160;c;c=c<FCR?FCR+y/2*160:0)memmove(c+(dx<0?ax/2:0),c+(dx>0?ax/2:0),(v.w-ax)/2);
+    }
+    if(ay){
+        memmove(FY+(dy<0?ay:0)*320,FY+(dy>0?ay:0)*320,(v.h-ay)*320);
+        for(uint8_t *c=FCB;c;c=c<FCR?FCR:0)memmove(c+(dy<0?ay/2:0)*160,c+(dy>0?ay/2:0)*160,(120-ay/2)*160);
+    }
+    v.vx+=dx; v.vy+=dy;
+    int r=view_decode(dx>0?v.w-ax:0,dy>0?v.h-ay:0,dx<0?ax:v.w,dy<0?ay:v.h);
+    if(r==1)view_show();
+    return r;
 }
 static int view_draw(int w,int h,int tw,int cx,int cy){ /* the picture tw wide, (cx,cy) thousandths of it in the middle */
     int th=h*tw/w; if(th<1)th=1;
@@ -167,11 +197,9 @@ static int view_draw(int w,int h,int tw,int cx,int cy){ /* the picture tw wide, 
     if(v.vx>tw-v.w)v.vx=tw-v.w;
     if(v.vy<0)v.vy=0;
     if(v.vy>th-v.h)v.vy=th-v.h;
-    v.x=(320-v.w)/2; v.y=(240-v.h)/2; v.next=0;
-    v.sx=v.vx*v.ow/v.tw; v.sy=v.vy*v.oh/v.th;
-    int sw=(v.vx+v.w-1)*v.ow/v.tw-v.sx+1,sh=(v.vy+v.h-1)*v.oh/v.th-v.sy+1;
+    v.x=(320-v.w)/2; v.y=(240-v.h)/2; v.vx&=~1; v.vy&=~1; v.den=den;
     uint32_t from=time_us_32();
-    int r=pj_draw_ycc(file,file_len,IDX,den,v.sx,v.sy,sw,sh,pictures+FRAME,ARENA-FRAME,view_row,0);
+    int r=view_decode(0,0,v.w,v.h);
     if(r==1)view_show();
     printf("pins: %d px wide drawn in %u ms\n",tw,(unsigned)((time_us_32()-from)/1000));
     return r;
@@ -191,10 +219,15 @@ static int view(int at){
         widths[0]=fit;
         for(int k=0;got&&k<4;k++){int t=k==0?320:k==1?480:k==2?w:w*3/2; if(t>widths[n-1]&&(k<3||w<600)&&t<=w*3/2)widths[n++]=t;}
         if(!got){lcd_bar(0,1,0); text(4,110,2,"cannot show this one",0xFFFF);}
+        int tx=v.vx,ty=v.vy,steps=0; uint32_t from=0;
         for(;;){
             cyw43_arch_poll();
-            int c=key(),redraw=0;
-            if(c<0){sleep_ms(2); continue;}
+            int c=key(),redraw=0,next;
+            while((c=='h'||c=='j'||c=='k'||c=='l')&&(next=key())>=0)c=next; /* a held key must not pile up */
+            if(c<0&&(!got||(tx==v.vx&&ty==v.vy))){
+                if(steps)printf("pins: slid %d steps, %u ms each\n",steps,(unsigned)((time_us_32()-from)/1000/steps));
+                steps=0; sleep_ms(2); continue;
+            }
             if(c=='q'||c==3)back_to_os();
             if(c=='s'||c=='b'||c==27||c=='\r'||(c=='d'&&!z)){lcd_bar(0,1,0); return at;}
             if((c==';'||c=='n')&&at+1<npins){at++; break;}
@@ -203,16 +236,18 @@ static int view(int at){
             if((c=='f'||c=='+'||c=='=')&&z+1<n){z++; redraw=1;}
             else if((c=='d'||c=='-')&&z){z--; redraw=1;}
             else if(c=='0'&&(z||cx!=500||cy!=500)){z=0; cx=cy=500; redraw=1;}
-            else if(c=='h'||c=='l'||c=='j'||c=='k'){
-                int tw=widths[z],th=h*tw/w,across=c=='h'||c=='l',side=across?320:240,len=across?tw:th,*m=across?&cx:&cy;
-                if(len<=side)continue;
-                int half=side*500/len,was=*m<half?half:*m>1000-half?1000-half:*m; /* what is really in the middle */
-                int to=was+(c=='h'||c=='k'?-half:half);
-                to=to<half?half:to>1000-half?1000-half:to;
-                if(to==was)continue;
-                *m=to; redraw=1;
+            else if(c=='h'||c=='l'||c=='j'||c=='k'){ /* 80 dots further than what is shown */
+                int across=c=='h'||c=='l',end=(across?v.tw-v.w:v.th-v.h)&~1;
+                int to=(across?v.vx:v.vy)+(c=='h'||c=='k'?-80:80);
+                to=to<0?0:to>end?end:to;
+                if(across){tx=to; ty=v.vy;}else{ty=to; tx=v.vx;}
             }
-            if(redraw){busy("..."); view_draw(w,h,widths[z],cx,cy);}
+            if(redraw){busy("..."); view_draw(w,h,widths[z],cx,cy); tx=v.vx; ty=v.vy; continue;}
+            if(tx!=v.vx||ty!=v.vy){
+                if(!steps++)from=time_us_32();
+                if(view_slide(tx,ty)!=1){tx=v.vx; ty=v.vy;}
+                cx=(v.vx+v.w/2)*1000/v.tw; cy=(v.vy+v.h/2)*1000/v.th;
+            }
         }
     }
 }
