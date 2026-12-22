@@ -521,7 +521,6 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
         printf("\033]7777;snd;%s\007",link); /* the computer's sound */
         memcpy(vid,id,11); memcpy(ask,id,11); strcpy(url,link); remember();
         load_start(track_title); load_step(40);
-        unsigned len=picture(vid,"mqdefault"); if(len)load_thumb(ring,len);
         load_step(120); drop();
         rd=wr=acked=got=total=0; over=0;
         strcpy(host,yth_host); path=ytp_path; resolving=1; yres=0; gridded=0; return;
@@ -585,7 +584,7 @@ void stream_open(void){
         if(resolving==2){gridded=show; yts_start(searchrows,1800,qpage,query); keep_all(); resolve();} /* only a video search comes back */
     }
     if(show)browse();
-    if(resolving==1){lookup(); resolve(); if(loading_screen()){load_sharp(); load_step(240);} status("FINDING VIDEO"); lookup();}
+    if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(240); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
     while(!body){stream_poll(); loading_keys();} /* the handshake needs the most memory: do it before the decoder */

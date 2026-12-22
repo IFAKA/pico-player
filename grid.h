@@ -1,5 +1,5 @@
-/* The pictures of the video search: a 3x3 grid to choose from, and the loading screen of the one chosen (its picture
- * blurred, then sharp, and a bar that never stops). Part of play.c. The JPEG reader takes only what i.ytimg.com sends
+/* The pictures of the video search: a 3x3 grid to choose from, and the loading screen of the one chosen (its title
+ * and a bar that never stops). Part of play.c. The JPEG reader takes only what i.ytimg.com sends
  * (baseline, 4:2:0, up to 320x180). All its memory is pictures[], which the video decoder is not using yet. */
 #pragma GCC push_options
 #pragma GCC optimize ("Os") /* the player's slot in flash is nearly full */
@@ -14,11 +14,10 @@ typedef struct {
     struct {int q,dc,ac,last;} c[3];
     uint8_t y[256],cb[64],cr[64];
     uint16_t px[TW*TH];
-    uint8_t small[TH/8][TW/8][3]; /* for the blur */
 } thumb_t;
 _Static_assert(sizeof(thumb_t)<=PICTURES,"the thumbnail needs more than the pictures' memory");
 #define T ((thumb_t*)pictures)
-static int has_thumb,loading;
+static int loading;
 static const uint8_t zz[64]={0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63};
 /* 4096 * the cosines of the inverse transform */
 static const int16_t cs[64]={1448,2009,1892,1703,1448,1138,784,400,1448,1703,784,-400,-1448,-2009,-1892,-1138,1448,1138,-784,-2009,-1448,400,1892,1703,1448,400,-1892,-1138,1448,1703,-784,-2009,1448,-400,-1892,1138,1448,-1703,-784,2009,1448,-1138,-784,2009,-1448,-400,1892,-1703,1448,-1703,784,400,-1448,2009,-1892,1138,1448,-2009,1892,-1703,1448,-1138,784,-400};
@@ -173,27 +172,6 @@ void grid_pic(int i,const unsigned char *jpg,unsigned n){
     number_of(i);
 }
 /* ---- the loading screen ---- */
-/* blurred: one colour from each 8x8 square, and a smooth blend between them */
-static void thumb_blur(void){
-    uint8_t *out=(uint8_t*)line[0];
-    enum{W=TW/8,H=TH/8};
-    uint8_t (*small)[W][3]=T->small;
-    for(int j=0;j<H;j++)for(int i=0;i<W;i++){
-        unsigned r=0,g=0,b=0;
-        for(int y=0;y<8;y++)for(int x=0;x<8;x++){uint16_t c=T->px[(j*8+y)*TW+i*8+x]; c=c>>8|c<<8; r+=c>>11; g+=c>>5&63; b+=c&31;}
-        small[j][i][0]=r/64; small[j][i][1]=g/64; small[j][i][2]=b/64;
-    }
-    for(int y=0;y<TH;y++){
-        int v=y<4?0:y-4,j=v/8,fy=v%8; if(j>=H-1)j=H-2,fy=8;
-        for(int x=0;x<TW;x++){
-            int u=x<4?0:x-4,i=u/8,fx=u%8; if(i>=W-1)i=W-2,fx=8;
-            unsigned c[3];
-            for(int k=0;k<3;k++)c[k]=((small[j][i][k]*(8-fx)+small[j][i+1][k]*fx)*(8-fy)+(small[j+1][i][k]*(8-fx)+small[j+1][i+1][k]*fx)*fy)/64;
-            unsigned o=c[0]<<11|c[1]<<5|c[2]; out[x*2]=o>>8; out[x*2+1]=o;
-        }
-        lcd_blit(0,TY+y,TW,1,out);
-    }
-}
 /* The bar: red up to where the loading is, and a white piece that never stops running along it. A timer moves it, so it
  * goes on while the Pico is busy with a handshake. It draws only when nothing else is drawing (lcd_busy). */
 #define GLINT 32
@@ -210,16 +188,12 @@ static bool move(repeating_timer_t *t){
 int loading_screen(void){return loading;}
 void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0;}
 void load_start(const char *title){ /* at once: a grey box where the video will be */
-    char b[54],c[54]; load_end(); has_thumb=0; bar_fill=glint=0;
+    char b[54],c[54]; load_end(); bar_fill=glint=0;
     lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104); rect(0,TY+TH,320,3,0x4208);
     plain(b,sizeof b,title,title+strlen(title)); line_of(c,53,b); text(1,8,1,c,C_WHITE);
     loading=1; animating=add_repeating_timer_ms(-30,move,0,&anim);
 }
 void load_step(int to){ /* how far the loading is, in pixels */
     bar_fill=to; for(int x=0;x<to;x+=8)piece(x,to-x<8?to-x:8,0xF800);
-}
-void load_thumb(const unsigned char *jpg,unsigned n){has_thumb=thumb_read(jpg,n)&&T->w==TW&&T->h_==TH; if(has_thumb)thumb_blur();}
-void load_sharp(void){
-    if(has_thumb)for(int y=0;y<TH;y++)lcd_blit(0,TY+y,TW,1,(const uint8_t*)&T->px[y*TW]);
 }
 #pragma GCC pop_options
