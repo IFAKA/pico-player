@@ -194,14 +194,14 @@ static void seek(int by){
     unsigned i=0; while(i+1<segs&&(int)segms[i+1]<=at)i++;
     osd_open(); bar(segms[i],0xFFE0); status("JUMPING"); stalled=1;
     seekto=segoff[i]; seekms=segms[i]; full=0; __dmb(); want=1; __sev();
-    while(!parked)stream_poll();
+    while(!parked){watchdog_update(); stream_poll();}
     stream_seek(seekto); full=0; t0=0; parked=0; __dmb(); want=0; __sev();
 }
 static void pause_play(void){
     uint64_t from=time_us_64();
     printf("\033]7777;p\007"); osd_open(); hints(); status("PAUSED");
     for(;;){
-        stream_poll(); stream_idle();
+        watchdog_update(); stream_poll(); stream_idle();
         int c=getchar_timeout_us(0);
         if(c=='q')back_to_os();
         if(c=='b'&&can_return)back_to_list();
@@ -255,19 +255,20 @@ int main(void){
     for(int i=0;i<256;i++){ty[i]=(i-16)*75+32; tv_r[i]=(i-128)*102; tv_g[i]=(i-128)*-52; tu_g[i]=(i-128)*-25; tu_b[i]=(i-128)*129;}
     extern char __StackLimit,end; printf("free for decoder: %u KB\n",(unsigned)(&__StackLimit-&end)/1024);
     multicore_launch_core1_with_stack(decode,stack1,sizeof stack1);
+    watchdog_enable(8300,true); /* a frozen player restarts into picoos by itself: no unplugging */
     uint64_t mark=time_us_64(),stall_us=0; unsigned n=0,late=0,worst=0,total=0,stalls=0; /* report every 150 pictures */
     for(;;){
         uint64_t waited=time_us_64();
         while(!full){
             if(ended){printf("video ended\n"); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
-            stream_poll(); keys();
+            watchdog_update(); stream_poll(); keys();
             if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); bar(shown_ms(),0xFFE0); status("BUFFERING"); stalled=1;}
         }
         uint64_t now=time_us_64(),at;
         if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
         if(!t0)t0=now-fdue*(uint64_t)frame_us;
         at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
-        if(now>at+20000){late++; if(now>at+200000)t0+=now-at;} else while(time_us_64()<at)stream_poll();
+        if(now>at+20000){late++; if(now>at+200000)t0+=now-at;} else while(time_us_64()<at){watchdog_update(); stream_poll();}
         static int pfw,pfh;
         if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
             pfw=fw; pfh=fh;
