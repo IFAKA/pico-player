@@ -122,26 +122,25 @@ static void decode(void){
     for(;;)__wfe();
 }
 
-#define OW 320
-#define OH 180
-#define PY 30 /* picture top: 30 black rows above and below it; the controls show below when asked for */
-#define OSD_Y 212
+#define MAXW 320
+#define OSD_Y 212 /* the controls live in the 28 rows under this line; the picture stays above it */
+static int dw=320,dh=180,px0,py0; /* the picture on the screen: the video's own shape, as big as fits */
 static int hinted;
-static uint16_t line[2][OW*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[OW];
+static uint16_t line[2][MAXW*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[MAXW];
 static inline int c8(int v){return v<0?0:v>255?255:v;}
 static void __not_in_flash_func(show)(int dma){
-    for(int y=0,b=0;y<OH;y+=2,b^=1){
+    for(int y=0,b=0;y<dh;y+=2,b^=1){
         uint16_t *o=line[b];
         for(int k=0;k<2;k++){
-            int sy=(y+k)*fh/OH; const uint8_t *py=fy+sy*fys,*puv=fuv+(sy>>1)*fuvs;
-            for(int x=0;x<OW;x++){
+            int sy=(y+k)*fh/dh; const uint8_t *py=fy+sy*fys,*puv=fuv+(sy>>1)*fuvs;
+            for(int x=0;x<dw;x++){
                 int sx=xs[x],l=ty[py[sx]],u=puv[sx&~1],v=puv[sx|1];
                 int r=c8((l+tv_r[v])>>6),g=c8((l+tv_g[v]+tu_g[u])>>6),bl=c8((l+tu_b[u])>>6);
                 *o++=__builtin_bswap16((uint16_t)((r>>3)<<11|(g>>2)<<5|bl>>3));
             }
         }
         dma_channel_wait_for_finish_blocking(dma);
-        dma_channel_transfer_from_buffer_now(dma,line[b],OW*2*2);
+        dma_channel_transfer_from_buffer_now(dma,line[b],dw*2*2);
     }
 }
 static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
@@ -269,9 +268,16 @@ int main(void){
         if(!t0)t0=now-fdue*(uint64_t)frame_us;
         at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
         if(now>at+20000){late++; if(now>at+200000)t0+=now-at;} else while(time_us_64()<at)stream_poll();
-        for(int x=0;x<OW;x++)xs[x]=x*fw/OW;
-        /* window 320x180 at the top, then raw pixels */
-        uint8_t col[4]={0,0,(OW-1)>>8,(OW-1)&255},row[4]={0,PY,0,PY+OH-1},wr=0x2C;
+        static int pfw,pfh;
+        if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
+            pfw=fw; pfh=fh;
+            if((long)fw*OSD_Y>(long)fh*320){dw=320; dh=(int)((long)320*fh/fw);} else {dh=OSD_Y; dw=(int)((long)OSD_Y*fw/fh);}
+            dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>MAXW)dw=MAXW;
+            px0=(320-dw)/2; py0=(240-dh)/2; if(py0+dh>OSD_Y)py0=OSD_Y-dh;
+            for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
+            lcd_bar(0,1,0); /* black round it; wipes the loading words */
+        }
+        uint8_t col[4]={px0>>8,px0&255,(px0+dw-1)>>8,(px0+dw-1)&255},row[4]={py0>>8,py0&255,(py0+dh-1)>>8,(py0+dh-1)&255},wr=0x2C;
         lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
         gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
         uint64_t a=time_us_64(); show(dma);

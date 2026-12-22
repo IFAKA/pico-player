@@ -44,7 +44,7 @@ static void drop(void){
     if(pend){pbuf_free(pend); pend=NULL;}
     if(!pcb)return;
     altcp_recv(pcb,NULL); altcp_err(pcb,NULL);
-    if(altcp_close(pcb))altcp_abort(pcb);
+    altcp_abort(pcb); /* not close: on a dead link a polite close never ends and the old TLS state keeps its memory */
     pcb=NULL;
 }
 static unsigned header(const char *name){ /* a number from the answer's headers, 0 if not there */
