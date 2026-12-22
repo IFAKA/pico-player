@@ -35,7 +35,7 @@ static char head[1536]; static unsigned hlen; static int body,tries;
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list (or picoos) */
-    lcd_bar(1,1,0xF800); status(why);
+    lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
     back_after_error();
 }

@@ -124,6 +124,9 @@ static void decode(void){
 
 #define OW 320
 #define OH 180
+#define PY 30 /* picture top: 30 black rows above and below it; the controls show below when asked for */
+#define OSD_Y 212
+static int hinted;
 static uint16_t line[2][OW*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[OW];
 static inline int c8(int v){return v<0?0:v>255?255:v;}
 static void __not_in_flash_func(show)(int dma){
@@ -152,18 +155,26 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
         spi_write_blocking(spi0,px,n); gpio_put(CS,1);
     }
 }
-void status(const char *t){ /* right of the clock under the picture, 20 letters at most */
-    char b[21]; snprintf(b,sizeof b,"%-20s",t); text(196,184,1,b,0xFFE0);
+void notice(const char *t){ /* no picture on the screen: one line, centred, big */
+    char b[27]; int n=strlen(t); if(n>26)n=26; int pad=(26-n)/2;
+    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,112,2,b,0xFFE0);
+}
+void status(const char *t){ /* with a picture: right of the clock, 20 letters at most */
+    if(!hinted){notice(t); return;}
+    char b[21]; snprintf(b,sizeof b,"%-20s",t); text(196,214,1,b,0xFFE0);
 }
 static uint32_t stack1[2048];
-void lcd_bar(int done,int total,int colour){ /* progress along the bottom; colour 0 = clear the screen */
-    int w=colour?(int)((long long)done*320/total):320,y=colour?194:0,h=colour?4:240;
-    if(!w)return;
-    uint8_t col[4]={0,0,(w-1)>>8,(w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C,px[2]={colour>>8,colour};
+static void band(int y,int h,int w,int colour){ /* full rows of one colour */
+    uint8_t buf[640],col[4]={0,0,(w-1)>>8,(w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C;
+    for(int i=0;i<w;i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
     lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
     gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
-    for(int i=0;i<w*h;i++)spi_write_blocking(spi0,px,2);
+    for(int r=0;r<h;r++)spi_write_blocking(spi0,buf,w*2);
     gpio_put(CS,1);
+}
+void lcd_bar(int done,int total,int colour){ /* progress under the picture; colour 0 = clear the screen */
+    int w=colour?(int)((long long)done*320/total):320,y=colour?226:0,h=colour?4:240;
+    if(w)band(y,h,w,colour);
 }
 void back_after_error(void){if(can_return)back_to_list(); back_to_os();}
 void back_to_os(void){
@@ -171,24 +182,25 @@ void back_to_os(void){
 }
 void check_quit(void){if(getchar_timeout_us(0)=='q')back_to_os();}
 /* The bar along the bottom: where we are in the video (white), or that the picture waits for data (yellow). */
-static uint64_t t0; static int stalled,hinted; static unsigned hint_off; static unsigned lastsec=~0u;
+static uint64_t t0; static int stalled; static unsigned lastsec=~0u;
 static void bar(unsigned ms,int colour){
     if(!totalms||ms>totalms){lcd_bar(1,1,colour); return;}
     lcd_bar(1,1,0x2104); lcd_bar(ms?ms:1,totalms,colour);
 }
 static unsigned shown_ms(void){return (unsigned)(fdue*(uint64_t)frame_us/1000);}
+static void osd_open(void),hints(void);
 static void seek(int by){
     if(!segs)return;
     int at=(int)shown_ms()+by; if(at<0)at=0;
     unsigned i=0; while(i+1<segs&&(int)segms[i+1]<=at)i++;
-    bar(segms[i],0xFFE0); status("JUMPING"); stalled=1;
+    osd_open(); bar(segms[i],0xFFE0); status("JUMPING"); stalled=1;
     seekto=segoff[i]; seekms=segms[i]; full=0; __dmb(); want=1; __sev();
     while(!parked)stream_poll();
     stream_seek(seekto); full=0; t0=0; parked=0; __dmb(); want=0; __sev();
 }
 static void pause_play(void){
     uint64_t from=time_us_64();
-    printf("\033]7777;p\007"); status("PAUSED");
+    printf("\033]7777;p\007"); osd_open(); hints(); status("PAUSED");
     for(;;){
         stream_poll(); stream_idle();
         int c=getchar_timeout_us(0);
@@ -197,18 +209,23 @@ static void pause_play(void){
         if(c==' '||c=='k')break;
     }
     if(t0)t0+=time_us_64()-from;
-    status("");
+    status(""); osd_open();
 }
-static void clock_line(void){ /* position / length, and the bar, once a second; the keys, once */
-    unsigned ms=shown_ms(),sec=ms/1000;
-    if(hint_off&&sec>=hint_off){hint_off=0; text(4,204,1,"                                            ",0);}
-    if(!hinted){hinted=1; hint_off=sec+6; text(4,204,1,can_return?"space pause   arrows jump   b list   q quit":"space pause   arrows jump   q quit",0x8410);}
-    if(sec==lastsec)return;
-    lastsec=sec; char b[21],t[21];
+static uint64_t osd_until; static int osd_on,hint_new=1; /* the controls show for 3 s after an action, then hide */
+static void hints(void){text(4,232,1,can_return?"space pause   arrows jump   b list   q quit":"space pause   arrows jump   q quit",0x8410);}
+static void osd_draw(void){ /* position / length, and the bar */
+    unsigned ms=shown_ms(),sec=ms/1000; char b[21],t[21]; lastsec=sec;
     if(totalms)snprintf(t,sizeof t,"%u:%02u / %u:%02u",sec/60,sec%60,totalms/60000,totalms/1000%60);
     else snprintf(t,sizeof t,"%u:%02u",sec/60,sec%60);
-    snprintf(b,sizeof b,"%-20s",t); text(4,184,1,b,0xFFFF);
-    if(totalms&&ms<=totalms)lcd_bar(ms?ms:1,totalms,0xFFFF);
+    snprintf(b,sizeof b,"%-20s",t); text(4,214,1,b,0xFFFF);
+    bar(ms,0xFFFF);
+}
+static void osd_open(void){osd_on=1; osd_until=time_us_64()+3000000; osd_draw(); if(hint_new)hints();}
+static void clock_line(void){ /* once per picture: hide the controls when their time is up, else keep the clock */
+    if(!hinted){hinted=1; osd_open(); return;}
+    if(!osd_on)return;
+    if(time_us_64()>osd_until){osd_on=0; hint_new=0; band(OSD_Y,28,320,0); return;}
+    if(shown_ms()/1000!=lastsec)osd_draw();
 }
 static void keys(void){ /* space pauses; left and right jump 10 s, down and up 60 s; q stops */
     int c=getchar_timeout_us(0),by=0;
@@ -243,9 +260,9 @@ int main(void){
     for(;;){
         uint64_t waited=time_us_64();
         while(!full){
-            if(ended){printf("video ended\n"); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
+            if(ended){printf("video ended\n"); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
             stream_poll(); keys();
-            if(hinted&&!stalled&&time_us_64()-waited>700000){bar(shown_ms(),0xFFE0); status("BUFFERING"); stalled=1;}
+            if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); bar(shown_ms(),0xFFE0); status("BUFFERING"); stalled=1;}
         }
         uint64_t now=time_us_64(),at;
         if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
@@ -254,7 +271,7 @@ int main(void){
         if(now>at+20000){late++; if(now>at+200000)t0+=now-at;} else while(time_us_64()<at)stream_poll();
         for(int x=0;x<OW;x++)xs[x]=x*fw/OW;
         /* window 320x180 at the top, then raw pixels */
-        uint8_t col[4]={0,0,(OW-1)>>8,(OW-1)&255},row[4]={0,0,0,OH-1},wr=0x2C;
+        uint8_t col[4]={0,0,(OW-1)>>8,(OW-1)&255},row[4]={0,PY,0,PY+OH-1},wr=0x2C;
         lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
         gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
         uint64_t a=time_us_64(); show(dma);
@@ -263,7 +280,7 @@ int main(void){
         static uint64_t told; /* twice a second, unseen: which moment is on the screen, for the computer's sound */
         if(a-told>500000){told=a; printf("\033]7777;t;%u\007",(unsigned)(fdue*(uint64_t)frame_us/1000));}
         full=0; __sev();
-        if(stalled||!hinted){stalled=0; status(""); if(hinted){bar(shown_ms(),0xFFFF); lastsec=~0u;}}
+        if(stalled){stalled=0; status(""); osd_open();}
         clock_line();
         keys();
         if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
