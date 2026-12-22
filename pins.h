@@ -177,6 +177,7 @@ static int view(int at){
             if(!got)continue;
             if((c=='f'||c=='+'||c=='=')&&z+1<n){z++; redraw=1;}
             else if((c=='d'||c=='-')&&z){z--; redraw=1;}
+            else if(c=='0'&&(z||cx!=500||cy!=500)){z=0; cx=cy=500; redraw=1;}
             else if(c=='h'||c=='l'||c=='j'||c=='k'){
                 int tw=widths[z],th=h*tw/w,across=c=='h'||c=='l',side=across?320:240,len=across?tw:th,*m=across?&cx:&cy;
                 if(len<=side)continue;
