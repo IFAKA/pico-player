@@ -338,10 +338,10 @@ static void osd_update(unsigned ms){ /* the time, the length and the bar */
     if(totalms){clock_text(len_text,totalms/1000); bar_w=ms>=totalms?304:(int)((long long)ms*304/totalms);}
 }
 static void osd_open(void){ osd_on=1; osd_until=time_us_64()+3000000; osd_update(shown_ms()); }
-static void clock_line(void){ /* once per picture: over a video the controls hide when their time is up; a song keeps them */
+static void clock_line(void){ /* once per picture: the controls hide when their time is up */
     if(!hinted){hinted=1; osd_open(); return;}
     if(!osd_on)return;
-    if(!cover&&time_us_64()>osd_until){osd_on=0; dirty=1; return;}
+    if(time_us_64()>osd_until){osd_on=0; dirty=1; return;}
     if(shown_ms()/1000!=lastsec)osd_update(shown_ms());
 }
 static void leave_keys(int c){ /* the keys that end the player */
@@ -352,11 +352,21 @@ static void leave_keys(int c){ /* the keys that end the player */
     if(c=='-'||c=='=')printf("\033]7777;v;%c\007",c=='-'?'-':'+');
     if(can_return&&(c=='a'||c=='i'))stream_about(c);
     if(can_return&&c=='b')back_to_list();
-    if(can_return&&c=='/')stream_search();
+    if(can_return&&is_music&&c==9){printf("\033]7777;keep\007"); sleep_ms(50); back_to_list();} /* Tab: the list, and the computer plays on */
+    if(can_return&&c=='/'){ /* a new search: the music plays on under it */
+        if(is_music){printf("\033]7777;keep\007"); sleep_ms(50);}
+        stream_search();
+    }
 }
 static void keys(void){ /* space pauses; left and right jump 10 s, down and up 60 s; q stops */
     int c=getchar_timeout_us(0),by=0;
     if(c<0)return;
+    if(c=='@'){ /* "@seconds": the computer played on while the list was up; the picture goes where the sound is */
+        int to=0;
+        for(int d;(d=getchar_timeout_us(100000))>='0'&&d<='9';)to=to*10+d-'0';
+        seek(to*1000-(int)shown_ms()); return;
+    }
+    if(!osd_on&&c!='q')osd_open(); /* any key shows the controls again */
     leave_keys(c);
     if(c==' '||c=='k')want_pause=1; /* paused once a picture is held, so it can be drawn again */
     if(c=='j')by=-10000; else if(c=='l')by=10000;

@@ -406,7 +406,7 @@ static void song_version(void){ /* ask for the song itself by name. `vid` stays:
     resolving=3; strcpy(host,"music.youtube.com"); path=yts_path_for(query); yres=0; lookup();
     yts_start(searchrows,1200,0,query); resolve(); yts_finish();
     track_song(searchrows,vid,track_title,track_by,ask); printf("song %s for %s\n",ask,vid);
-    if(memcmp(ask,vid,11))printf("\033]7777;snd;https://music.youtube.com/watch?v=%s\007",ask); /* the computer was told the upload: the sound too */
+    if(memcmp(ask,vid,11))printf("\033]7777;alt;https://music.youtube.com/watch?v=%s\007",ask); /* the computer was told the upload: the sound too */
     resolving=1; strcpy(host,yth_host); path=ytp_path; yres=0;
 }
 int stream_asks(void){ /* the note has no words, or words to correct: the search box */
