@@ -117,7 +117,7 @@ static err_t connected(void *a,struct altcp_pcb *c,err_t e){
     if(bad)end("send");
     return ERR_OK;
 }
-static void broken(void *a,err_t e){pcb=NULL; printf("connection error %d\n",e);}
+static void broken(void *a,err_t e){pcb=NULL; heard=get_absolute_time(); printf("connection error %d\n",e);}
 static void resolved(const char *n,const ip_addr_t *i,void *a){if(i){ip=*i; found=1;}else found=-1;}
 static void start(void){ /* ask for everything from byte `got` on */
     hlen=0; body=0; acked=wr; heard=get_absolute_time();
@@ -134,11 +134,13 @@ void stream_poll(void){
     if(n>0){if(pcb)altcp_recved(pcb,n); acked+=n;}
     if(over)return;
     if(body&&got>=total){over=1; drop(); __sev(); return;}
-    if(pend||(pcb&&absolute_time_diff_us(heard,get_absolute_time())<3000000))return; /* no bytes for 3 s: the link is dead, open it again */
+    /* no bytes for 3 s: the link is dead, open it again. A connection that failed: wait 1 s longer after each try, so memory and Wi-Fi recover */
+    int64_t quiet=absolute_time_diff_us(heard,get_absolute_time());
+    if(pend||(pcb?quiet<3000000:quiet<1000000LL*tries))return;
     static unsigned from; /* five tries in a row that bring nothing: give up */
     if(got>from)tries=0;
     from=got;
-    if(++tries>5)end("connection lost");
+    if(++tries>8)end("connection lost");
     int32_t rssi=0; cyw43_wifi_get_rssi(&cyw43_state,&rssi);
     stream_reconnects++; printf("connecting again at %u KB (ring %u, ring waits %u for %u ms, refused %u, pcb %d, signal %d dBm, link %d)\n",got/1024,wr-rd,spins,spun,memfull,pcb!=NULL,(int)rssi,cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA));
     printf("heap before %u",(unsigned)mallinfo().fordblks); drop(); printf(" after drop %u",(unsigned)mallinfo().fordblks); start(); printf(" after start %u\n",(unsigned)mallinfo().fordblks);
