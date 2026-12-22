@@ -134,9 +134,9 @@ void stream_poll(void){
     if(n>0){if(pcb)altcp_recved(pcb,n); acked+=n;}
     if(over)return;
     if(body&&got>=total){over=1; drop(); __sev(); return;}
-    /* no bytes for 3 s: the link is dead, open it again. A connection that failed: wait 1 s longer after each try, so memory and Wi-Fi recover */
+    /* no bytes for 8 s (a 16 KB TLS record can take over 3 s on a weak link): the link is dead, open it again. A connection that failed: wait 1 s longer after each try, so memory and Wi-Fi recover */
     int64_t quiet=absolute_time_diff_us(heard,get_absolute_time());
-    if(pend||(pcb?quiet<3000000:quiet<1000000LL*tries))return;
+    if(pend||(pcb?quiet<8000000:quiet<1000000LL*tries))return;
     static unsigned from; /* five tries in a row that bring nothing: give up */
     if(got>from)tries=0;
     from=got;
