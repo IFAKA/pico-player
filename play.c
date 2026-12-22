@@ -122,8 +122,8 @@ static void decode(void){
     for(;;)__wfe();
 }
 
-#define OW 288
-#define OH 162
+#define OW 320
+#define OH 180
 static uint16_t line[2][OW*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[OW];
 static inline int c8(int v){return v<0?0:v>255?255:v;}
 static void __not_in_flash_func(show)(int dma){
@@ -153,7 +153,7 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
     }
 }
 void status(const char *t){ /* centred above the picture, 20 letters at most */
-    char b[21]; snprintf(b,sizeof b,"%-20s",t); text(40,12,2,b,0xFFE0);
+    char b[21]; snprintf(b,sizeof b,"%-20s",t); text(40,4,2,b,0xFFE0);
 }
 static uint32_t stack1[2048];
 void lcd_bar(int done,int total,int colour){ /* progress along the bottom; colour 0 = clear the screen */
@@ -253,7 +253,7 @@ int main(void){
         if(now>at+20000){late++; if(now>at+200000)t0+=now-at;} else while(time_us_64()<at)stream_poll();
         for(int x=0;x<OW;x++)xs[x]=x*fw/OW;
         /* window 320x180, centred, then raw pixels */
-        uint8_t col[4]={0,16,(16+OW-1)>>8,(16+OW-1)&255},row[4]={0,39,0,39+OH-1},wr=0x2C;
+        uint8_t col[4]={0,0,(OW-1)>>8,(OW-1)&255},row[4]={0,24,0,24+OH-1},wr=0x2C;
         lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
         gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
         uint64_t a=time_us_64(); show(dma);
@@ -265,6 +265,7 @@ int main(void){
         if(stalled||!hinted){stalled=0; status(""); if(hinted){bar(shown_ms(),0xFFFF); lastsec=~0u;}}
         clock_line();
         keys();
-        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  errors %u  waited %u times %u ms  reconnects %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects); mark=now;n=late=worst=total=0;}
+        if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
+        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); mark=now;n=late=worst=total=0;}
     }
 }

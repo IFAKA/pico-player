@@ -39,7 +39,9 @@ static void end(const char *why){ /* leave the reason on screen for 3 s, then ba
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
     back_after_error();
 }
+static struct pbuf *pend; static unsigned poff; /* the part of a record that did not fit the ring yet */
 static void drop(void){
+    if(pend){pbuf_free(pend); pend=NULL;}
     if(!pcb)return;
     altcp_recv(pcb,NULL); altcp_err(pcb,NULL);
     if(altcp_close(pcb))altcp_abort(pcb);
@@ -50,17 +52,27 @@ static unsigned header(const char *name){ /* a number from the answer's headers,
     for(const char *p=head;(p=strchr(p,'\n'));) if(!strncasecmp(++p,name,n))return strtoul(p+n,NULL,10);
     return 0;
 }
+static void drain(void){
+    if(!pend)return;
+    unsigned room=RING-(wr-rd),n=pend->tot_len-poff,first;
+    if(n>room)n=room;
+    if(!n)return;
+    first=RING-wr%RING; if(first>n)first=n;
+    pbuf_copy_partial(pend,ring+wr%RING,first,poff);
+    if(n>first)pbuf_copy_partial(pend,ring,n-first,poff+first);
+    __dmb(); wr+=n; got+=n; poff+=n; heard=get_absolute_time();
+    if(poff>=pend->tot_len){pbuf_free(pend); pend=NULL;}
+    __sev();
+}
 static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
     if(!p){altcp_recv(c,NULL); altcp_err(c,NULL); pcb=NULL; if(altcp_close(c)){altcp_abort(c); return ERR_ABRT;} return ERR_OK;}
     if(resolving){
         for(struct pbuf *q=p;q&&!yres;q=q->next) yres=resolving==1?ytp_feed(q->payload,q->len):yts_feed(q->payload,q->len);
         altcp_recved(c,p->tot_len); pbuf_free(p); heard=get_absolute_time(); return ERR_OK;
     }
-    if(body&&p->tot_len>RING-(wr-rd)){ /* a whole TLS record at once: wait for the decoder to eat room (ERR_MEM would only be retried when more data comes, a stall) */
-        absolute_time_t limit=make_timeout_time_ms(4000); uint64_t t=time_us_64(); spins++;
-        while(p->tot_len>RING-(wr-rd)&&!want&&!time_reached(limit)) tight_loop_contents();
-        spun+=(unsigned)((time_us_64()-t)/1000);
-        if(p->tot_len>RING-(wr-rd)){memfull++; return ERR_MEM;}
+    if(body&&p->tot_len>RING-(wr-rd)){ /* no room for a whole TLS record: keep it, and stream_poll moves it in as the decoder eats (never wait here: core 0 also draws, and the decoder waits for that) */
+        if(pend)return ERR_MEM;
+        pend=p; poff=0; heard=get_absolute_time(); drain(); return ERR_OK;
     }
     heard=get_absolute_time(); unsigned skipped=0;
     for(struct pbuf *q=p;q;q=q->next){
@@ -96,12 +108,12 @@ static void start(void){ /* ask for everything from byte `got` on */
     if(altcp_connect(pcb,&ip,443,connected))end("connect");
 }
 void stream_poll(void){
-    cyw43_arch_poll();
+    cyw43_arch_poll(); drain();
     int n=(int)(rd-acked); /* negative: still reading what an earlier connection brought */
     if(n>0){if(pcb)altcp_recved(pcb,n); acked+=n;}
     if(over)return;
     if(body&&got>=total){over=1; drop(); __sev(); return;}
-    if(pcb&&absolute_time_diff_us(heard,get_absolute_time())<5000000)return;
+    if(pend||(pcb&&absolute_time_diff_us(heard,get_absolute_time())<3000000))return; /* no bytes for 3 s: the link is dead, open it again */
     static unsigned from; /* five tries in a row that bring nothing: give up */
     if(got>from)tries=0;
     from=got;
