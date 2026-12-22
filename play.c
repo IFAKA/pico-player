@@ -152,8 +152,8 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
         spi_write_blocking(spi0,px,n); gpio_put(CS,1);
     }
 }
-void status(const char *t){ /* right of the clock under the picture, 10 letters at most */
-    char b[11]; snprintf(b,sizeof b,"%-10s",t); text(256,184,1,b,0xFFE0);
+void status(const char *t){ /* right of the clock under the picture, 20 letters at most */
+    char b[21]; snprintf(b,sizeof b,"%-20s",t); text(196,184,1,b,0xFFE0);
 }
 static uint32_t stack1[2048];
 void lcd_bar(int done,int total,int colour){ /* progress along the bottom; colour 0 = clear the screen */
