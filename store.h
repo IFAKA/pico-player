@@ -19,6 +19,10 @@ void stream_ended(void);         /* a song ran out: repeat it, or go on */
 const char *stream_mode(int key);/* 'r' repeat, 's' shuffle: change it, and say what it is now */
 void stream_about(int key);      /* 'a' album, 'i' artist of the song: show it as a list */
 void low_power(void);            /* a slower clock: all the cover needs */
+int stream_asks(void);           /* this start is the search box */
+void stream_search(void);        /* restart into the search box */
+void box_draw(int music,const char *words,int up);
+int box_key(char *words,unsigned cap,int *changed);
 void stream_open(void);          /* core 0: join, ask for the video, return at its first byte */
 void stream_poll(void);          /* core 0: keep the network moving */
 extern unsigned stream_reconnects; /* how many times the connection was opened again */

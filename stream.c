@@ -41,6 +41,7 @@ int is_music; char track_title[44],track_by[28],track_next[64];
 static int queued_now; /* this song came from the queue, not from the list */
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
+static void loading_keys(void);
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list (or picoos) */
     lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
@@ -135,13 +136,13 @@ static void start(void){ /* ask for everything from byte `got` on */
     if(altcp_connect(pcb,&ip,443,connected))end("connect");
 }
 static void split(void),lookup(void);
-static int join(const char *ssid,const char *pass,int ms){ /* 0 = up. The first try after the start is the fast one */
-    if(wifi_fast_join(ssid,pass))return 1;
+static int join(const char *ssid,const char *pass,int ms,int started){ /* 0 = up. The first try after the start is the fast one */
+    if(!started&&wifi_fast_join(ssid,pass))return 1;
     absolute_time_t until=make_timeout_time_ms(ms); int link;
     while((link=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA))!=CYW43_LINK_UP){
         if(link==CYW43_LINK_BADAUTH||link==CYW43_LINK_FAIL||time_reached(until))return 1;
         if(link==CYW43_LINK_NONET&&wifi_fast_join(ssid,pass))return 1; /* not seen: a full search, until the time is up */
-        cyw43_arch_poll(); sleep_ms(1);
+        cyw43_arch_poll(); loading_keys(); sleep_ms(1);
     }
     return 0;
 }
@@ -204,7 +205,7 @@ static void lookup(void){ /* the address of host */
     err_t e=dns_gethostbyname(host,&ip,resolved,NULL);
     if(e==ERR_OK)found=1; else if(e!=ERR_INPROGRESS)end("name lookup");
     absolute_time_t limit=make_timeout_time_ms(15000);
-    while(found!=1){cyw43_arch_poll(); if(found<0||time_reached(limit))end("name lookup");}
+    while(found!=1){cyw43_arch_poll(); loading_keys(); if(found<0||time_reached(limit))end("name lookup");}
 }
 static void save_list(void){ /* what picoos shows again: "RET2", the page digit, the words, then the rows one page on */
     static unsigned char head[FLASH_PAGE_SIZE]; unsigned char *rows=ring+2048; const unsigned rowsize=2*FLASH_PAGE_SIZE*4; /* the ring again: past the list */
@@ -241,6 +242,17 @@ static void restart(const char *what,const char *text,unsigned n){ /* `what` + t
     save_and_disable_interrupts();
     flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); flash_range_program(URL_AT,page,sizeof page);
     watchdog_hw->scratch[0]=PLAY_MAGIC; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
+}
+void stream_search(void){ /* key / : the search box, with a list to go back to */
+    restart("SRC1",is_music?"1\x02":"1",is_music?2:1);
+}
+static void loading_keys(void){ /* q stops; Esc drops what is loading: the words again, or back to the list */
+    int c=getchar_timeout_us(0);
+    if(c=='q')back_to_os();
+    if(c!=27||getchar_timeout_us(20000)>=0)return; /* an arrow key starts with the same byte */
+    if(resolving!=2)back_after_error();
+    char note[sizeof query+1]; int n=snprintf(note,sizeof note,"?%s",query);
+    watchdog_hw->scratch[3]=0; restart("SRC1",note,(unsigned)n);
 }
 static void play(const char *link){
     printf("\033]7777;snd;%s\007",link); sleep_ms(50); /* the computer's sound moves on too */
@@ -350,7 +362,7 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
     do{
         limit=make_timeout_time_ms(30000);
         while(!yres){
-            cyw43_arch_poll(); check_quit();
+            cyw43_arch_poll(); loading_keys();
             if(!pcb||time_reached(limit))break;
         }
         drop();
@@ -397,6 +409,24 @@ static void song_version(void){ /* ask for the song itself by name. `vid` stays:
     if(memcmp(ask,vid,11))printf("\033]7777;snd;https://music.youtube.com/watch?v=%s\007",ask); /* the computer was told the upload: the sound too */
     resolving=1; strcpy(host,yth_host); path=ytp_path; yres=0;
 }
+int stream_asks(void){ /* the note has no words, or words to correct: the search box */
+    const char *at=(const char*)IN_FLASH(URL_AT);
+    return !memcmp(at,"SRC1",4)&&(at[4]=='?'||!at[5]||(at[5]==2&&!at[6]));
+}
+static void ask_words(int from_list){ /* typed while the Wi-Fi joins */
+    unsigned music=query[0]==2; char *words=query+music; int link=-99,changed=1;
+    lcd_bar(0,1,0);
+    for(;;){
+        cyw43_arch_poll();
+        int now=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA);
+        if(changed||now!=link){link=now; box_draw(music,words,link==CYW43_LINK_UP);}
+        int k=box_key(words,95-music,&changed);
+        if(k<0){if(from_list&&saved_rows())watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();}
+        if(k>0&&*words)break;
+        sleep_ms(1);
+    }
+    lcd_bar(0,1,0);
+}
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
     const unsigned char *net=IN_FLASH(NET_AT_OFF);
@@ -404,10 +434,10 @@ void stream_open(void){
     uint32_t magic; memcpy(&magic,net,4);
     if(magic!=0x3154454e)end("no Wi-Fi saved by picoos");
     memcpy(ssid,net+12,32); memcpy(pass,net+12+33,64);
-    int searching=!memcmp(IN_FLASH(URL_AT),"SRC1",4);
+    int searching=!memcmp(IN_FLASH(URL_AT),"SRC1",4),asks=stream_asks(),from_list=0;
     if(searching){ /* "SRC1", the page digit, the words */
         if(strnlen(saved+1,sizeof query)>=sizeof query)end("no words");
-        qpage=saved[0]-'0'; strcpy(query,saved+1); url[0]=0;
+        qpage=asks?0:saved[0]-'0'; from_list=saved[0]=='1'; strcpy(query,saved+1); url[0]=0;
     }else if(memcmp(IN_FLASH(URL_AT),"URL1",4)||strnlen(saved,sizeof url)>=sizeof url)end("no address");
     else strcpy(url,saved);
     uint32_t irq=save_and_disable_interrupts(); flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); restore_interrupts(irq); /* one try per `yt` */
@@ -420,14 +450,16 @@ void stream_open(void){
         strcpy(host,yth_host); path=ytp_path;
     }else split();
     if(is_music)low_power();
-    lcd_bar(0,1,0); status("JOINING WI-FI");
+    if(!asks){lcd_bar(0,1,0); status("JOINING WI-FI");}
     if(cyw43_arch_init())end("radio");
     cyw43_arch_enable_sta_mode();
+    int started=asks&&!wifi_fast_join(ssid,pass);
+    if(asks){ask_words(from_list); status("JOINING WI-FI");}
     printf("joining %s\n",ssid);
     uint32_t join_from=to_ms_since_boot(get_absolute_time());
     int bad=1; /* right after the reboot the router may still hold the old link: a failed join is tried again */
     for(int i=0;i<4&&bad;i++){
-        bad=join(ssid,pass,15000);
+        bad=join(ssid,pass,15000,started&&!i);
         if(bad)sleep_ms(1000);
     }
     if(bad)end("Wi-Fi");
@@ -441,7 +473,7 @@ void stream_open(void){
     if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query); keep_all(); resolve(); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
-    while(!body){stream_poll(); check_quit();} /* the handshake needs the most memory: do it before the decoder */
+    while(!body){stream_poll(); loading_keys();} /* the handshake needs the most memory: do it before the decoder */
 }
 
 #include "mbedtls/platform_time.h"

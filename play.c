@@ -237,6 +237,30 @@ void notice(const char *t){ /* no picture on the screen: one line, centred, big 
     char b[27]; int n=strlen(t); if(n>26)n=26; int pad=(26-n)/2;
     snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,112,2,b,C_WHITE);
 }
+void box_draw(int music,const char *words,int up){
+    size_t n=strlen(words); char b[27];
+    text(4,80,2,music?"search YouTube Music:":"search YouTube:",C_GREY);
+    snprintf(b,sizeof b,"%s_%25s",n>25?words+n-25:words,""); text(4,112,2,b,C_WHITE);
+    text(4,200,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
+    text(4,222,1,"Enter search   Esc back",C_DIM);
+}
+static void cut_word(char *w){ size_t n=strlen(w); while(n&&w[n-1]==' ')n--; while(n&&w[n-1]!=' ')n--; w[n]=0; }
+int box_key(char *w,unsigned cap,int *changed){ /* one key, if any: 1 Enter, -1 leave */
+    int c=getchar_timeout_us(0); *changed=c>=0; if(c<0)return 0;
+    size_t n=strlen(w);
+    if(c=='\r'||c=='\n')return 1;
+    if(c==3)return -1;
+    if(c==27){
+        int d=getchar_timeout_us(20000);
+        if(d<0)return -1;
+        if(d==127||d==8)cut_word(w);
+        else if(d=='['||d=='O')do d=getchar_timeout_us(2000); while(d>=0&&(d<0x40||d>0x7E)); /* arrows: nothing to do */
+    }else if(c==127||c==8){ if(n)w[n-1]=0; }
+    else if(c==21)w[0]=0;
+    else if(c==23)cut_word(w);
+    else if(c>=32&&c<127&&n+1<cap){w[n]=(char)c; w[n+1]=0;}
+    return 0;
+}
 static uint32_t stack1[2048];
 static void window(int x,int y,int w,int h){ /* then the pixels: CS stays low until the caller raises it */
     uint8_t col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
@@ -328,7 +352,7 @@ static void leave_keys(int c){ /* the keys that end the player */
     if(c=='-'||c=='=')printf("\033]7777;v;%c\007",c=='-'?'-':'+');
     if(can_return&&(c=='a'||c=='i'))stream_about(c);
     if(can_return&&c=='b')back_to_list();
-    if(can_return&&c=='/'){watchdog_hw->scratch[1]=RET_SEARCH; back_to_os();}
+    if(can_return&&c=='/')stream_search();
 }
 static void keys(void){ /* space pauses; left and right jump 10 s, down and up 60 s; q stops */
     int c=getchar_timeout_us(0),by=0;
@@ -354,7 +378,7 @@ int main(void){
     gpio_set_function(SCK,GPIO_FUNC_SPI); gpio_set_function(MOSI,GPIO_FUNC_SPI);
     const int pins[]={CS,DC,RST,BL}; for(int i=0;i<4;i++){gpio_init(pins[i]);gpio_put(pins[i],i<3);gpio_set_dir(pins[i],GPIO_OUT);}
     lcd_init(); lcd_bar(0,1,0); gpio_put(BL,1);
-    sleep_ms(2500); /* let the Mac open USB first */
+    if(!stream_asks())sleep_ms(2500); /* let the Mac open USB first; the search box shows at once */
     can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
     stream_open();
     int dma=dma_ch=dma_claim_unused_channel(true); dma_channel_config c=dma_channel_get_default_config(dma);
