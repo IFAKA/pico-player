@@ -36,7 +36,7 @@ _Static_assert(sizeof url==YTP_URL,"url buffer");
 #define searchrows ((char*)ring) /* the list: as long as picoos keeps it; the ring is free until a video streams, so it holds this too */
 static int resolving,yres; /* 1 asking /player for the address of video vid, 2 asking /search for query, 3 the same for the song to play instead of vid; yres: 1 got it, -1 failed */
 static char vid[12],ask[12],query[100]; static int qpage;
-static char head[1536]; static unsigned hlen; static int body,tries;
+static char head[3584]; static unsigned hlen; static int body,tries;
 int is_music; char track_title[44],track_by[28],track_next[64];
 static int queued_now; /* this song came from the queue, not from the list */
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
@@ -297,12 +297,12 @@ static void radio(void){
     const char *at=(const char*)IN_FLASH(RET_AT),*olak=(const char*)IN_FLASH(ALL_AT)+160;
     if(at[5]!=2||at[6]!=6)return;
     const char *id=at+7; int len=(int)strcspn(id,"\x1f\x1e");
-    char seed[64],note[100];
+    char seed[64],note[96];
     if(!strncmp(id,"MPRE",4)&&!strncmp(olak,"OLAK5uy_",8))snprintf(seed,sizeof seed,"RDAMPL%.47s",olak);
     else if(!strncmp(id,"VL",2))snprintf(seed,sizeof seed,"RDAMPL%.*s",len-2,id+2);
     else snprintf(seed,sizeof seed,"RDAMVM%.11s",ask);
     int n=snprintf(note,sizeof note,"0\x02\x06%s%s",seed,id+len);
-    if(n<=0||n>=(int)sizeof note)n=snprintf(note,sizeof note,"0\x02\x06%s",seed); /* the name does not fit */
+    if(n>=(int)sizeof note)n=sizeof note-1; /* cut the way back, not the name */
     watchdog_hw->scratch[3]=GO_ON_MAGIC; restart("SRC1",note,(unsigned)n);
 }
 static void step(int how){
