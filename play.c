@@ -325,7 +325,7 @@ static void pause_play(void){
         watchdog_update(); stream_poll(); stream_idle();
         int c=getchar_timeout_us(0);
         leave_keys(c);
-        if(c==' '||c=='k')break;
+        if(c==' ')break;
     }
     if(t0)t0+=time_us_64()-from;
     status(""); osd_open();
@@ -360,7 +360,7 @@ static void leave_keys(int c){ /* the keys that end the player */
         stream_search();
     }
 }
-static void keys(void){ /* space pauses; left and right jump 10 s, down and up 60 s; q stops */
+static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down and up (j k) 60 s; q stops */
     int c=getchar_timeout_us(0),by=0;
     if(c<0)return;
     if(c=='@'){ /* "@seconds": the computer played on while the list was up; the picture goes where the sound is */
@@ -370,8 +370,8 @@ static void keys(void){ /* space pauses; left and right jump 10 s, down and up 6
     }
     if(!osd_on&&c!='q')osd_open(); /* any key shows the controls again */
     leave_keys(c);
-    if(c==' '||c=='k')want_pause=1; /* paused once a picture is held, so it can be drawn again */
-    if(c=='j')by=-10000; else if(c=='l')by=10000;
+    if(c==' ')want_pause=1; /* paused once a picture is held, so it can be drawn again */
+    if(c=='h')by=-10000; else if(c=='l')by=10000; else if(c=='j')by=-60000; else if(c=='k')by=60000;
     if(c==27&&getchar_timeout_us(2000)=='['){
         int e=getchar_timeout_us(2000);
         by=e=='D'?-10000:e=='C'?10000:e=='B'?-60000:e=='A'?60000:0;

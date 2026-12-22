@@ -13,7 +13,8 @@ Terms of Service; use it at your own risk.
 ## Use
 
 `yt WORDS` plays videos, `music WORDS` plays songs (shown as their cover). After an album or playlist, its radio plays on.
-Keys: space pause, arrows jump, `n` next, `b` list, `/` new search, `q` quit.
+Keys: space pause, arrows or `hjkl` jump (left/right 10 s, down/up 60 s), `n` next, `b` list, `/` new search, `q` quit.
+A video search shows a 3x3 grid of thumbnails: 1-9 play, arrows or `hjkl` and Enter choose, `n`/`p` page.
 
 ## Hardware
 

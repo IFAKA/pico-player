@@ -148,7 +148,7 @@ void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: it
     frame_of(sel,C_CYAN);
     line_of(a,53,r.title); snprintf(b,sizeof b,"%-53s",a); text(1,223,1,b,C_WHITE);
     snprintf(a,sizeof a,"%s  %s",r.length,r.by);
-    snprintf(b,sizeof b,"%-30.30s n/p page %d / find q out",a,page+1); text(1,232,1,b,C_GREY);
+    snprintf(b,sizeof b,"%-25.25s hjkl n/p %d / find q out",a,page+1); text(1,232,1,b,C_GREY);
 }
 int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
     row_t r; int n=0; lcd_bar(0,1,0);
