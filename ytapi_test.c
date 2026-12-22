@@ -116,5 +116,14 @@ int main(int argc,char **argv){
         }
         search=NULL;
     }
+    { /* the song behind an album's video upload */
+        const char *r=" 4:36 Give Life Back to Music\x1f" "Daft Punk\thttps://music.youtube.com/watch?v=SONGSONG111\n"
+                      " 4:09 Get Lucky (feat. Pharrell Willia\x1f" "Daft Punk\thttps://music.youtube.com/watch?v=SONGSONG222\n";
+        char out[12];
+        track_song(r,"VIDEOVIDEO1","Give Life Back to Music","Daft Punk",out); if(strcmp(out,"SONGSONG111")){printf("FAIL song version %s\n",out); fails++;}
+        track_song(r,"VIDEOVIDEO2","Get Lucky (Official Audio) (feat. Pharr","Daft Punk",out); if(strcmp(out,"SONGSONG222")){printf("FAIL song version, cut title %s\n",out); fails++;}
+        track_song(r,"SONGSONG222","Get Lucky","Daft Punk",out); if(strcmp(out,"SONGSONG222")){printf("FAIL already a song %s\n",out); fails++;}
+        track_song(r,"VIDEOVIDEO3","Give Life Back to Music","Someone Else",out); if(strcmp(out,"VIDEOVIDEO3")){printf("FAIL other artist %s\n",out); fails++;}
+    }
     printf(fails?"FAILED\n":"all ok\n"); return fails!=0;
 }

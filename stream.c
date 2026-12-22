@@ -34,8 +34,8 @@ volatile int want; /* core 0 asks core 1 to stop reading: a jump is coming */
 static struct altcp_pcb *pcb; static struct altcp_tls_config *cfg; static ip_addr_t ip; static int found;
 _Static_assert(sizeof url==YTP_URL,"url buffer");
 #define searchrows ((char*)ring) /* the list: as long as picoos keeps it; the ring is free until a video streams, so it holds this too */
-static int resolving,yres; /* 1 asking /player for the address of video vid, 2 asking /search for query; yres: 1 got it, -1 failed */
-static char vid[12],query[100]; static int qpage;
+static int resolving,yres; /* 1 asking /player for the address of video vid, 2 asking /search for query, 3 the same for the song to play instead of vid; yres: 1 got it, -1 failed */
+static char vid[12],ask[12],query[100]; static int qpage;
 static char head[1536]; static unsigned hlen; static int body,tries;
 int is_music; char track_title[44],track_by[28],track_next[64];
 static int queued_now; /* this song came from the queue, not from the list */
@@ -114,7 +114,7 @@ static err_t connected(void *a,struct altcp_pcb *c,err_t e){
     int bad;
     if(resolving){
         char *req=malloc(4096); if(!req)end("memory"); /* only the page and search asks: it ends the video, so no lwip callback error */
-        int n=resolving==1?ytp_request(req,4096,vid):yts_request(req,4096,query);
+        int n=resolving==1?ytp_request(req,4096,ask):yts_request(req,4096,query);
         bad=n<=0||n>=4096||altcp_write(c,req,n,TCP_WRITE_FLAG_COPY)||altcp_output(c);
         free(req);
     }else{ /* the video: written in pieces from the address itself, so no big buffer and no malloc to fail (a failed malloc here made lwip free a pbuf twice) */
@@ -355,6 +355,7 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
         }
         drop();
     }while(again()&&(start(),1));
+    if(resolving==3)return; /* no answer is fine: the list's own video is played */
     if(resolving==2){ /* the page full, or the answer over: whatever rows came are the page. None: an empty list says "nothing more" */
         if(yres<0&&!ys.lines&&!qpage)end("nothing found");
         yts_finish(); save_list(); if(ys.all)save_all();
@@ -383,6 +384,18 @@ static void remember(void){ /* this video's words and the next one's link, from 
         track_copy(track_next,sizeof track_next,end+1,end+1+strnlen(end+1,63)); queued_now=1;
     }
 }
+static int from_inside(void){ /* the song is on an album's or a playlist's list: those point at video uploads */
+    const char *all=whole_rows(); char any[64];
+    return all&&track_step(all,vid,TRACK_NEXT,0,any,sizeof any);
+}
+static void song_version(void){ /* ask for the song itself by name. `vid` stays: next and previous find the list's by it */
+    if(!track_title[0])return;
+    snprintf(query,sizeof query,"\x02%s %.*s",track_title,(int)strcspn(track_by,",&"),track_by);
+    resolving=3; strcpy(host,"music.youtube.com"); path=yts_path_for(query); yres=0; lookup();
+    yts_start(searchrows,1200,0,query); resolve(); yts_finish();
+    track_song(searchrows,vid,track_title,track_by,ask); printf("song %s for %s\n",ask,vid);
+    resolving=1; strcpy(host,yth_host); path=ytp_path; yres=0;
+}
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
     const unsigned char *net=IN_FLASH(NET_AT_OFF);
@@ -402,7 +415,7 @@ void stream_open(void){
     else if(!strncmp(url,watch,sizeof watch-1)||(is_music=!strncmp(url,song,sizeof song-1))){
         const char *id=url+(is_music?sizeof song:sizeof watch)-1;
         if(strnlen(id,12)<11)end("bad address");
-        memcpy(vid,id,11); resolving=1; remember();
+        memcpy(vid,id,11); memcpy(ask,id,11); resolving=1; remember();
         strcpy(host,yth_host); path=ytp_path;
     }else split();
     if(is_music)low_power();
@@ -423,6 +436,7 @@ void stream_open(void){
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)end("TLS setup");
     lookup();
+    if(resolving==1&&is_music&&from_inside()){ song_version(); lookup(); }
     if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query); keep_all(); resolve(); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
