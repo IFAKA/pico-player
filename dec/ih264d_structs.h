@@ -1435,6 +1435,7 @@ typedef struct _DecStruct
 
     UWORD8 *pu1_pic_buf_base;
     UWORD8 *pu1_mv_bank_buf_base;
+    UWORD8 *pu1_mv_bank_b;
     UWORD8 *pu1_init_dpb_base;
 
     ih264_default_weighted_pred_ft *pf_default_weighted_pred_luma;

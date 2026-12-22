@@ -2164,6 +2164,10 @@ WORD16 ih264d_allocate_dynamic_bufs(dec_struct_t * ps_dec)
         RETURN_IF((NULL == pv_buf), IV_FAIL);
         memset(pv_buf, 0, size);
         ps_dec->pu1_mv_bank_buf_base = pv_buf;
+        pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size); /* a second one, for pictures nothing is built from */
+        RETURN_IF((NULL == pv_buf), IV_FAIL);
+        memset(pv_buf, 0, size);
+        ps_dec->pu1_mv_bank_b = pv_buf;
     }
 
     /* Allocate Pic buffer */
@@ -2396,6 +2400,7 @@ WORD16 ih264d_free_dynamic_bufs(dec_struct_t * ps_dec)
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_v_intra_pred_line);
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->ps_nbr_mb_row);
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_mv_bank_buf_base);
+    PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_mv_bank_b);
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_pic_buf_base);
 
     /* Free memory for mb_info maps */

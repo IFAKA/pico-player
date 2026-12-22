@@ -484,6 +484,12 @@ WORD32 ih264d_start_of_pic(dec_struct_t *ps_dec,
 
         ps_cur_pic->pu1_col_zero_flag = (UWORD8 *)ps_col_mv->pv_col_zero_flag;
         ps_cur_pic->ps_mv = (mv_pred_t *)ps_col_mv->pv_mv;
+        if(!ps_cur_slice->u1_nal_ref_idc)
+        {   /* a B picture reads the motion of the last reference picture, so it writes its own elsewhere */
+            long n = ps_dec->pu1_mv_bank_b - ps_dec->pu1_mv_bank_buf_base;
+            ps_cur_pic->pu1_col_zero_flag += n;
+            ps_cur_pic->ps_mv = (mv_pred_t *)((UWORD8 *)ps_cur_pic->ps_mv + n);
+        }
         ps_dec->au1_pic_buf_ref_flag[cur_pic_buf_id] = 0;
 
         {
