@@ -78,6 +78,6 @@ static void track_song(const char *rows,const char *id,const char *title,const c
         const char *sep=memchr(t,'\x1f',(size_t)(link-t)); if(!sep)continue;
         char raw[48]; track_copy(raw,sizeof raw,t,sep); track_bare(have,sizeof have,raw);
         track_copy(raw,sizeof raw,sep+1,link-1); track_bare(them,sizeof them,raw);
-        if(want[0]&&!strcmp(want,have)&&strstr(them,who)){ memcpy(out,end-11,11); return; }
+        if(want[0]&&who[0]&&!strcmp(want,have)&&strstr(them,who)){ memcpy(out,end-11,11); return; }
     }
 }

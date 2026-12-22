@@ -148,4 +148,16 @@ static int yts_byte(unsigned char c){ return ytj_byte(c,&yts_hooks); }
 /* 1 = the page is full, 0 = more bytes please, -1 = refused or broken. After the answer ends, ys.lines says how many rows there are. */
 static int yts_feed(const unsigned char *p,unsigned n){ return yth_feed(p,n,yts_byte); }
 /* the answer ended or the page filled: how many rows there are (each ends in a newline, nothing after the last) */
-static int yts_finish(void){ return ys.lines; }
+static unsigned yts_fill(char *rows,unsigned n,unsigned cap){ /* put the artist where a row has none */
+    for(char *p=rows;(p=strstr(p,"\x1f\t"))&&n+ys.hl<cap;p+=ys.hl+1){
+        memmove(p+1+ys.hl,p+1,n-(unsigned)(p-rows)); memcpy(p+1,ys.by,ys.hl); n+=ys.hl;
+    }
+    return n;
+}
+static int yts_finish(void){ /* an album names its artist only after its songs */
+    if(ys.mode==YM_INSIDE&&ys.hl){
+        if(ys.lines)ys.outn=yts_fill(ys.out,ys.outn,ys.outcap);
+        if(ys.all)ys.alln=yts_fill(ys.all,ys.alln,ys.allcap);
+    }
+    return ys.lines;
+}
