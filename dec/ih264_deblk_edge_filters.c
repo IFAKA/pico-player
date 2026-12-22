@@ -69,6 +69,26 @@
 #include "ih264_platform_macros.h"
 #include "fast.h"
 
+/* Smooth two pixels of one chroma edge (strength 1 to 3), one colour. */
+FI void chroma_lt4(UWORD8 *p, WORD32 s, WORD32 n, WORD32 alpha, WORD32 beta, WORD32 tc)
+{
+    WORD32 i;
+    for(i = 0; i < 2; i++, p += n)
+    {
+        WORD32 q0 = p[0], p0 = p[-s], q1, p1, d;
+
+        if(ABS(p0 - q0) >= alpha)
+            continue;
+        q1 = p[s];
+        p1 = p[-2 * s];
+        if(ABS(q1 - q0) >= beta || ABS(p1 - p0) >= beta)
+            continue;
+        d = (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3;
+        d = CLIP3(-tc, tc, d);
+        p[-s] = SAT8(p0 + d);
+        p[0] = SAT8(q0 - d);
+    }
+}
 /* Smooth four pixels of one luma edge (strength 1 to 3). s = one step across
  * the edge, n = one step along it. */
 FI void luma_lt4(UWORD8 *p, WORD32 s, WORD32 n, WORD32 alpha, WORD32 beta, WORD32 tc0)
@@ -1545,7 +1565,7 @@ void ih264_deblk_chroma_horz_bs4(UWORD8 *pu1_src,
 *
 ******************************************************************************
 */
-void ih264_deblk_chroma_vert_bslt4(UWORD8 *pu1_src,
+HOT void ih264_deblk_chroma_vert_bslt4(UWORD8 *pu1_src,
                                    WORD32 src_strd,
                                    WORD32 alpha_cb,
                                    WORD32 beta_cb,
@@ -1555,79 +1575,12 @@ void ih264_deblk_chroma_vert_bslt4(UWORD8 *pu1_src,
                                    const UWORD8 *pu1_cliptab_cb,
                                    const UWORD8 *pu1_cliptab_cr)
 {
-    UWORD8 *pu1_src_u = pu1_src; /* Pointer to the src sample q0 of plane U*/
-    UWORD8 *pu1_src_v = pu1_src + 1; /* Pointer to the src sample q0 of plane V*/
-    UWORD8 p1_u, p0_u, q0_u, q1_u, p1_v, p0_v, q0_v, q1_v;
-    WORD32 blk_strd = src_strd << 1; /* block_increment = src_strd * 2 */
-    WORD32 pos_p1, pos_p0, pos_q0, pos_q1;
-    UWORD8 *pu1_src_temp_u, *pu1_src_temp_v;
-    WORD8 i = 0, edge;
-    WORD8 delta;
-    WORD8 tcb, tcr;
-    WORD16 val;
-    UWORD8 tcb0, tcr0, u1_bs;
-
-    pos_q0 = 0;
-    pos_q1 = 2;
-    pos_p0 = -2;
-    pos_p1 = -4;
-
-    for(edge = 0; edge < 4;
-                    edge++, pu1_src_u += blk_strd, pu1_src_v += blk_strd)
-    {
-        pu1_src_temp_u = pu1_src_u;
-        pu1_src_temp_v = pu1_src_v;
-        /* Filter Decision */
-        u1_bs = (UWORD8)((u4_bs >> ((3 - edge) << 3)) & 0x0ff);
-        if(!u1_bs)
-            continue;
-        /* tc0 */
-        tcb0 = pu1_cliptab_cb[u1_bs];
-        tcr0 = pu1_cliptab_cr[u1_bs];
-        tcb = tcb0 + 1;
-        tcr = tcr0 + 1;
-        for(i = 0; i < 2; ++i, pu1_src_temp_u += src_strd, pu1_src_temp_v +=
-                        src_strd)
+    for(; u4_bs; u4_bs <<= 8, pu1_src += 2 * src_strd)
+        if(u4_bs >> 24)
         {
-            q0_u = pu1_src_temp_u[pos_q0];
-            q1_u = pu1_src_temp_u[pos_q1];
-            p0_u = pu1_src_temp_u[pos_p0];
-            p1_u = pu1_src_temp_u[pos_p1];
-
-            q0_v = pu1_src_temp_v[pos_q0];
-            q1_v = pu1_src_temp_v[pos_q1];
-            p0_v = pu1_src_temp_v[pos_p0];
-            p1_v = pu1_src_temp_v[pos_p1];
-
-            /* Filter Decision */
-            if(ABS(p0_u - q0_u) < alpha_cb && ABS(q1_u - q0_u) < beta_cb
-                            && ABS(p1_u - p0_u) < beta_cb)
-            {
-                val = ((((q0_u - p0_u) << 2) + (p1_u - q1_u) + 4) >> 3);
-                delta = CLIP3(-tcb, tcb, val);
-                /* p0' */
-                val = p0_u + delta;
-                pu1_src_temp_u[pos_p0] = CLIP_U8(val);
-                /* q0' */
-                val = q0_u - delta;
-                pu1_src_temp_u[pos_q0] = CLIP_U8(val);
-            }
-
-            /* Filter Decision */
-            if(ABS(p0_v - q0_v) < alpha_cr && ABS(q1_v - q0_v) < beta_cr
-                            && ABS(p1_v - p0_v) < beta_cr)
-            {
-                val = ((((q0_v - p0_v) << 2) + (p1_v - q1_v) + 4) >> 3);
-                delta = CLIP3(-tcr, tcr, val);
-                /* p0' */
-                val = p0_v + delta;
-                pu1_src_temp_v[pos_p0] = CLIP_U8(val);
-                /* q0' */
-                val = q0_v - delta;
-                pu1_src_temp_v[pos_q0] = CLIP_U8(val);
-            }
+            chroma_lt4(pu1_src, 2, src_strd, alpha_cb, beta_cb, pu1_cliptab_cb[u4_bs >> 24] + 1);
+            chroma_lt4(pu1_src + 1, 2, src_strd, alpha_cr, beta_cr, pu1_cliptab_cr[u4_bs >> 24] + 1);
         }
-    }
 }
 
 /**
@@ -1673,7 +1626,7 @@ void ih264_deblk_chroma_vert_bslt4(UWORD8 *pu1_src,
 *
 ******************************************************************************
 */
-void ih264_deblk_chroma_horz_bslt4(UWORD8 *pu1_src,
+HOT void ih264_deblk_chroma_horz_bslt4(UWORD8 *pu1_src,
                                    WORD32 src_strd,
                                    WORD32 alpha_cb,
                                    WORD32 beta_cb,
@@ -1683,88 +1636,12 @@ void ih264_deblk_chroma_horz_bslt4(UWORD8 *pu1_src,
                                    const UWORD8 *pu1_cliptab_cb,
                                    const UWORD8 *pu1_cliptab_cr)
 {
-    UWORD8 *pu1_src_u = pu1_src; /* Pointer to the src sample q0 of plane U*/
-    UWORD8 *pu1_src_v = pu1_src + 1; /* Pointer to the src sample q0 of plane V*/
-    UWORD8 p1_u, p0_u, q0_u, q1_u, p1_v, p0_v, q0_v, q1_v;
-    WORD32 pos_p1, pos_p0, pos_q0, pos_q1;
-    UWORD8 *pu1_src_temp_u, *pu1_src_temp_v;
-    UWORD8 *pu1_p1_u; /* Pointer to the src sample p1 of plane U*/
-    UWORD8 *pu1_p1_v; /* Pointer to the src sample p1 of plane V*/
-    UWORD8 *pu1_p1_temp_u, *pu1_p1_temp_v;
-    WORD8 i = 0, edge;
-    WORD8 delta;
-    WORD8 tcb, tcr;
-    WORD16 val;
-    UWORD8 u1_bs;
-    UWORD8 tcb0, tcr0;
-
-    pu1_p1_u = pu1_src_u - (src_strd << 1);
-    pu1_p1_v = pu1_src_v - (src_strd << 1);
-    pos_q0 = 0;
-    pos_q1 = src_strd;
-    pos_p0 = src_strd;
-    pos_p1 = 0;
-
-    for(edge = 0; edge < 4; edge++, pu1_src_u += 4, pu1_p1_u += 4,
-                    pu1_src_v += 4, pu1_p1_v += 4)
-    {
-        pu1_src_temp_u = pu1_src_u;
-        pu1_p1_temp_u = pu1_p1_u;
-        pu1_src_temp_v = pu1_src_v;
-        pu1_p1_temp_v = pu1_p1_v;
-
-        /* Filter Decision */
-        u1_bs = (UWORD8)((u4_bs >> ((3 - edge) << 3)) & 0x0ff);
-        if(!u1_bs)
-            continue;
-        /* tc0 */
-        tcb0 = pu1_cliptab_cb[u1_bs];
-        tcr0 = pu1_cliptab_cr[u1_bs];
-
-        for(i = 0; i < 2; ++i, pu1_src_temp_u += 2, pu1_p1_temp_u += 2,
-                       pu1_src_temp_v += 2, pu1_p1_temp_v += 2)
+    for(; u4_bs; u4_bs <<= 8, pu1_src += 4)
+        if(u4_bs >> 24)
         {
-            q0_u = pu1_src_temp_u[pos_q0];
-            q1_u = pu1_src_temp_u[pos_q1];
-            p0_u = pu1_p1_temp_u[pos_p0];
-            p1_u = pu1_p1_temp_u[pos_p1];
-
-            q0_v = pu1_src_temp_v[pos_q0];
-            q1_v = pu1_src_temp_v[pos_q1];
-            p0_v = pu1_p1_temp_v[pos_p0];
-            p1_v = pu1_p1_temp_v[pos_p1];
-
-            /* tc */
-            tcb = tcb0 + 1;
-            tcr = tcr0 + 1;
-            /* Filter Decision */
-            if(ABS(p0_u - q0_u) < alpha_cb && ABS(q1_u - q0_u) < beta_cb
-                            && ABS(p1_u - p0_u) < beta_cb)
-            {
-                val = ((((q0_u - p0_u) << 2) + (p1_u - q1_u) + 4) >> 3);
-                delta = CLIP3(-tcb, tcb, val);
-                /* p0' */
-                val = p0_u + delta;
-                pu1_p1_temp_u[pos_p0] = CLIP_U8(val);
-                /* q0' */
-                val = q0_u - delta;
-                pu1_src_temp_u[pos_q0] = CLIP_U8(val);
-            }
-            /* Filter Decision */
-            if(ABS(p0_v - q0_v) < alpha_cr && ABS(q1_v - q0_v) < beta_cr
-                            && ABS(p1_v - p0_v) < beta_cr)
-            {
-                val = ((((q0_v - p0_v) << 2) + (p1_v - q1_v) + 4) >> 3);
-                delta = CLIP3(-tcr, tcr, val);
-                /* p0' */
-                val = p0_v + delta;
-                pu1_p1_temp_v[pos_p0] = CLIP_U8(val);
-                /* q0' */
-                val = q0_v - delta;
-                pu1_src_temp_v[pos_q0] = CLIP_U8(val);
-            }
+            chroma_lt4(pu1_src, src_strd, 2, alpha_cb, beta_cb, pu1_cliptab_cb[u4_bs >> 24] + 1);
+            chroma_lt4(pu1_src + 1, src_strd, 2, alpha_cr, beta_cr, pu1_cliptab_cr[u4_bs >> 24] + 1);
         }
-    }
 }
 
 /**

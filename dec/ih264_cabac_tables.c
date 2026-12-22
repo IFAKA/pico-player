@@ -44,6 +44,7 @@
 /* User include files */
 #include "ih264_typedefs.h"
 #include "ih264_cabac_tables.h"
+#include "fast.h"
 
 
 /*****************************************************************************/
@@ -58,7 +59,7 @@
  *        bits 15-21 : combined_next_state_if_lps
  ******************************************************************************
  */
-const UWORD32 gau4_ih264_cabac_table[128][4] =
+HOT_DATA const UWORD32 gau4_ih264_cabac_table[128][4] =
 {
       { 2097536, 2097584, 2097616, 2097648 },
 

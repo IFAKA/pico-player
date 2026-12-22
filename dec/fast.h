@@ -10,6 +10,7 @@
 #include <arm_acle.h>
 /* Hot code runs from RAM: no waiting for the flash. */
 #define HOT __attribute__((section(".time_critical.dec")))
+#define HOT_DATA __attribute__((section(".time_critical.dec_table")))
 #define EV(x) ((uint32_t)__uxtb16(x))
 #define OD(x) ((uint32_t)__uxtb16(__ror(x, 8)))
 #define SUB2(a, b) ((uint32_t)__ssub16(a, b))
@@ -18,6 +19,7 @@
 #define SAT8(x) ((uint32_t)__usat(x, 8))
 #else
 #define HOT
+#define HOT_DATA
 #define EV(x) ((x) & 0x00ff00ffu)
 #define OD(x) (((x) >> 8) & 0x00ff00ffu)
 #define P2(h, l) (((uint32_t)(h) << 16) | ((uint32_t)(l) & 0xffff))

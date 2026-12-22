@@ -892,7 +892,7 @@ WORD32 ih264d_form_mb_part_info_mp(pred_info_pkd_t *ps_pred_pkd,
 
 
 /* Pictures have no border: build the outside pixels only when a block needs them */
-static UWORD8 au1_edge[21 * 21];
+static UWORD8 au1_edge[21 * 21] __attribute__((aligned(4)));
 static void ih264d_edge(dec_struct_t *ps_dec, pred_info_t *p, UWORD8 **ref,
                         UWORD32 *stride, WORD32 chroma)
 {
@@ -918,10 +918,22 @@ static void ih264d_edge(dec_struct_t *ps_dec, pred_info_t *p, UWORD8 **ref,
         last = src;
         if(left + right < bw)
             memcpy(d + left * px, src + (x + left) * px, (bw - left - right) * px);
-        for(c = 0; c < left; c++)
-            memcpy(d + c * px, src, px);
-        for(c = bw - right; c < bw; c++)
-            memcpy(d + c * px, src + (w - 1) * px, px);
+        if(chroma)
+        {
+            UWORD16 *e = (UWORD16 *)d, v = src[0] | src[1] << 8;
+            for(c = 0; c < left; c++)
+                e[c] = v;
+            v = src[2 * w - 2] | src[2 * w - 1] << 8;
+            for(c = bw - right; c < bw; c++)
+                e[c] = v;
+        }
+        else
+        {
+            for(c = 0; c < left; c++)
+                d[c] = src[0];
+            for(c = bw - right; c < bw; c++)
+                d[c] = src[w - 1];
+        }
     }
     *ref = au1_edge;
     *stride = n;

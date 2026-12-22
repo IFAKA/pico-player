@@ -48,6 +48,7 @@
 #include "ih264d_tables.h"
 #include "ih264d_mb_utils.h"
 #include "ih264d_utils.h"
+#include "fast.h"
 
 /*!
  ********************************************************************************
@@ -61,7 +62,7 @@
  ********************************************************************************
  */
 
-UWORD8 ih264d_read_coeff4x4_cabac(dec_bit_stream_t *ps_bitstrm,
+HOT UWORD8 ih264d_read_coeff4x4_cabac(dec_bit_stream_t *ps_bitstrm,
                                   UWORD32 u4_ctxcat,
                                   bin_ctxt_model_t *ps_ctxt_sig_coeff,
                                   dec_struct_t *ps_dec, /*!< pointer to access global variables*/

@@ -57,6 +57,7 @@
 #include "ih264_structs.h"
 #include "ih264_trans_quant_itrans_iquant.h"
 #include "ih264_platform_macros.h"
+#include "fast.h"
 
 /*****************************************************************************/
 /*  Function definitions                                                     */
@@ -112,7 +113,7 @@
 *
 *******************************************************************************
 */
-void ih264_iquant_itrans_recon_4x4(WORD16 *pi2_src,
+HOT void ih264_iquant_itrans_recon_4x4(WORD16 *pi2_src,
                                    UWORD8 *pu1_pred,
                                    UWORD8 *pu1_out,
                                    WORD32 pred_strd,
@@ -124,95 +125,44 @@ void ih264_iquant_itrans_recon_4x4(WORD16 *pi2_src,
                                    WORD32 iq_start_idx,
                                    WORD16 *pi2_dc_ld_addr)
 {
-    WORD16 *pi2_src_ptr = pi2_src;
-    WORD16 *pi2_tmp_ptr = pi2_tmp;
-    UWORD8 *pu1_pred_ptr = pu1_pred;
-    UWORD8 *pu1_out_ptr = pu1_out;
-    WORD16 x0, x1, x2, x3, i;
-    WORD32 q0, q1, q2, q3;
-    WORD16 i_macro;
-    WORD16 rnd_fact = (u4_qp_div_6 < 4) ? 1 << (3 - u4_qp_div_6) : 0;
+    WORD32 i, x0, x1, x2, x3, t[16], *d = t;
+    WORD32 rnd = (u4_qp_div_6 < 4) ? 1 << (3 - u4_qp_div_6) : 0;
+#define Q(k) (pi2_src[k] ? (WORD32)((UWORD32)(pi2_src[k] * pu2_iscal_mat[k] * \
+              pu2_weigh_mat[k] + rnd) << u4_qp_div_6) >> 4 : 0)
 
-    /* inverse quant */
-    /* horizontal inverse transform */
-    for(i = 0; i < SUB_BLK_WIDTH_4x4; i++)
+    for(i = 0; i < 4; i++, d += 4, pi2_src += 4, pu2_iscal_mat += 4, pu2_weigh_mat += 4)
     {
-        q0 = pi2_src_ptr[0];
-        INV_QUANT(q0, pu2_iscal_mat[0], pu2_weigh_mat[0], u4_qp_div_6, rnd_fact, 4);
-        /* Restoring dc value for intra case */
-        if (i==0 && iq_start_idx == 1)
+        WORD32 q0, q1, q2, q3;
+
+        q0 = (i == 0 && iq_start_idx == 1) ? pi2_dc_ld_addr[0] : Q(0);
+        if(!(ld4(pi2_src + 2) | pi2_src[1]))
         {
-            q0 = pi2_dc_ld_addr[0];
+            d[0] = d[1] = d[2] = d[3] = q0;
+            continue;
         }
-
-        q2 = pi2_src_ptr[2];
-        INV_QUANT(q2, pu2_iscal_mat[2], pu2_weigh_mat[2], u4_qp_div_6, rnd_fact, 4);
-
+        q1 = Q(1);
+        q2 = Q(2);
+        q3 = Q(3);
         x0 = q0 + q2;
         x1 = q0 - q2;
-
-        q1 = pi2_src_ptr[1];
-        INV_QUANT(q1, pu2_iscal_mat[1], pu2_weigh_mat[1], u4_qp_div_6, rnd_fact, 4);
-
-        q3 = pi2_src_ptr[3];
-        INV_QUANT(q3, pu2_iscal_mat[3], pu2_weigh_mat[3], u4_qp_div_6, rnd_fact, 4);
-
         x2 = (q1 >> 1) - q3;
         x3 = q1 + (q3 >> 1);
-
-        pi2_tmp_ptr[0] = x0 + x3;
-        pi2_tmp_ptr[1] = x1 + x2;
-        pi2_tmp_ptr[2] = x1 - x2;
-        pi2_tmp_ptr[3] = x0 - x3;
-
-        pi2_src_ptr += SUB_BLK_WIDTH_4x4;
-        pi2_tmp_ptr += SUB_BLK_WIDTH_4x4;
-        pu2_iscal_mat += SUB_BLK_WIDTH_4x4;
-        pu2_weigh_mat += SUB_BLK_WIDTH_4x4;
+        d[0] = x0 + x3;
+        d[1] = x1 + x2;
+        d[2] = x1 - x2;
+        d[3] = x0 - x3;
     }
-
-    /* vertical inverse transform */
-    pi2_tmp_ptr = pi2_tmp;
-    for(i = 0; i < SUB_BLK_WIDTH_4x4; i++)
+#undef Q
+    for(i = 0, d = t; i < 4; i++, d++, pu1_pred++, pu1_out++)
     {
-        pu1_pred_ptr = pu1_pred;
-        pu1_out = pu1_out_ptr;
-
-        x0 = (pi2_tmp_ptr[0] + pi2_tmp_ptr[8]);
-        x1 = (pi2_tmp_ptr[0] - pi2_tmp_ptr[8]);
-        x2 = (pi2_tmp_ptr[4] >> 1) - pi2_tmp_ptr[12];
-        x3 = pi2_tmp_ptr[4] + (pi2_tmp_ptr[12] >> 1);
-
-        /* inverse prediction */
-        i_macro = x0 + x3;
-        i_macro = ((i_macro + 32) >> 6);
-        i_macro += *pu1_pred_ptr;
-        *pu1_out = CLIP_U8(i_macro);
-        pu1_pred_ptr += pred_strd;
-        pu1_out += out_strd;
-
-        i_macro = x1 + x2;
-        i_macro = ((i_macro + 32) >> 6);
-        i_macro += *pu1_pred_ptr;
-        *pu1_out = CLIP_U8(i_macro);
-        pu1_pred_ptr += pred_strd;
-        pu1_out += out_strd;
-
-        i_macro = x1 - x2;
-        i_macro = ((i_macro + 32) >> 6);
-        i_macro += *pu1_pred_ptr;
-        *pu1_out = CLIP_U8(i_macro);
-        pu1_pred_ptr += pred_strd;
-        pu1_out += out_strd;
-
-        i_macro = x0 - x3;
-        i_macro = ((i_macro + 32) >> 6);
-        i_macro += *pu1_pred_ptr;
-        *pu1_out = CLIP_U8(i_macro);
-
-        pi2_tmp_ptr++;
-        pu1_out_ptr++;
-        pu1_pred++;
+        x0 = d[0] + d[8] + 32;
+        x1 = d[0] - d[8] + 32;
+        x2 = (d[4] >> 1) - d[12];
+        x3 = d[4] + (d[12] >> 1);
+        pu1_out[0] = SAT8(pu1_pred[0] + ((x0 + x3) >> 6));
+        pu1_out[out_strd] = SAT8(pu1_pred[pred_strd] + ((x1 + x2) >> 6));
+        pu1_out[2 * out_strd] = SAT8(pu1_pred[2 * pred_strd] + ((x1 - x2) >> 6));
+        pu1_out[3 * out_strd] = SAT8(pu1_pred[3 * pred_strd] + ((x0 - x3) >> 6));
     }
 }
 
