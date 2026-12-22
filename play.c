@@ -127,7 +127,13 @@ static void configure(void){
     si.e_cmd=IVD_CMD_VIDEO_CTL; si.e_sub_cmd=IVD_CMD_CTL_SETPARAMS; si.e_vid_dec_mode=IVD_DECODE_FRAME; si.e_frm_skip_mode=IVD_SKIP_NONE; si.e_frm_out_mode=IVD_DECODE_FRAME_OUT;
     ih264d_api_function(dec,&si,&so);
 }
+#ifdef BENCH
+void prof_start(void),prof_print(void);
+#endif
 static void decode(void){
+#ifdef BENCH
+    prof_start();
+#endif
     ih264d_create_ip_t ci={0}; ih264d_create_op_t co={0};
     ci.s_ivd_create_ip_t.u4_size=sizeof ci; ci.s_ivd_create_ip_t.e_cmd=IVD_CMD_CREATE;
     ci.s_ivd_create_ip_t.e_output_format=IV_YUV_420P; ci.s_ivd_create_ip_t.pf_aligned_alloc=al; ci.s_ivd_create_ip_t.pf_aligned_free=fr;
@@ -294,6 +300,7 @@ int main(void){
             if(ended&&qr==qw){
 #ifdef BENCH
                 for(int i=0;i<2;i++)printf("%s: %u decoded, %u us each, worst %u, errors %u\n",i?"B":"P/I",ndec[i],ndec[i]?tdec[i]/ndec[i]:0,wdec[i],errs);
+                prof_print();
 #endif
                 printf("video ended\n"); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
             watchdog_update(); stream_poll(); keys();

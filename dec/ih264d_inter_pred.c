@@ -900,23 +900,31 @@ static void ih264d_edge(dec_struct_t *ps_dec, pred_info_t *p, UWORD8 **ref,
     WORD32 bw = p->i1_mb_partwidth + (chroma ? 1 : 5);
     WORD32 bh = p->i1_mb_partheight + (chroma ? 1 : 5);
     WORD32 x = p->i2_edge_x, y = p->i2_edge_y, r, c;
-    WORD32 n = chroma ? 9 : 21, px = chroma ? 2 : 1;
+    WORD32 px = chroma ? 2 : 1, n = 21 - 3 * chroma, left, right;
+    UWORD8 *d = au1_edge, *last = NULL;
 
     if(x >= 0 && y >= 0 && x + bw <= w && y + bh <= h)
         return;
-    for(r = 0; r < n; r++)
+    left = CLIP3(0, bw, -x);           /* columns before the picture */
+    right = CLIP3(0, bw, x + bw - w);  /* columns after it */
+    for(r = 0; r < bh; r++, d += n)
     {
         UWORD8 *src = p->pu1_edge_base + CLIP3(0, h - 1, y + r) * p->u2_frm_wd;
-        for(c = 0; c < n; c++)
+        if(src == last)
         {
-            WORD32 s = CLIP3(0, w - 1, x + c) * px;
-            au1_edge[(r * n + c) * px] = src[s];
-            if(chroma)
-                au1_edge[(r * n + c) * px + 1] = src[s + 1];
+            memcpy(d, d - n, n);
+            continue;
         }
+        last = src;
+        if(left + right < bw)
+            memcpy(d + left * px, src + (x + left) * px, (bw - left - right) * px);
+        for(c = 0; c < left; c++)
+            memcpy(d + c * px, src, px);
+        for(c = bw - right; c < bw; c++)
+            memcpy(d + c * px, src + (w - 1) * px, px);
     }
     *ref = au1_edge;
-    *stride = n * px;
+    *stride = n;
 }
 
 /*!
