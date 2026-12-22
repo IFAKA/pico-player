@@ -13,6 +13,7 @@ static int yts_mode(const char *q){
 }
 static const char *yts_path_for(const char *q){
     int m=yts_mode(q);
+    if(m==YM_INSIDE&&q[2]=='R'&&q[3]=='D')m=YM_ALBUM_OF; /* a radio: the same path */
     return m==YM_INSIDE?"/youtubei/v1/browse?prettyPrint=false":m>YM_INSIDE?"/youtubei/v1/next?prettyPrint=false":"/youtubei/v1/search?prettyPrint=false";
 }
 static struct {
@@ -20,12 +21,14 @@ static struct {
     unsigned char mode,artist,card,nav,browse,found,head; unsigned hdepth,hl; char by[28];
     unsigned char pend,cap,arm,want,page,lines,done; /* pend: 1 id, 2 text, 3 browse id comes next; cap: 1 id, 2 title, 3 length, 4 channel, 5 the page's artist, 6 browse id; want: 2 title, 3 length, 4 channel, 5 artist */
     unsigned rdepth,seen,idl,tl,ll,cl,outn,outcap; char id[48],title[44],length[12],channel[28]; char *out;
+    unsigned char panel,olen; char olak[48],skip[12]; /* the album's own playlist id; the song a radio starts from, left out */
     char *all; unsigned alln,allcap; /* set after yts_start: every song of the answer too, not only the page's */
 } ys;
 /* `query` words; page 0..: the rows 8*page+1 .. 8*page+8 */
 static void yts_start(char *out,unsigned cap,int page,const char *query){
     yth_reset(); ytj_reset(); memset(&ys,0,sizeof ys); ys.music=query[0]==2; ys.mode=(unsigned char)yts_mode(query);
     ys.artist=ys.mode==YM_INSIDE&&!memcmp(query+2,"UC",2);
+    if(ys.mode==YM_INSIDE&&!strncmp(query+2,"RDAMVM",6))memcpy(ys.skip,query+8,strnlen(query+8,11));
     ys.out=out; ys.outcap=cap; ys.page=(unsigned char)page; if(cap)out[0]=0;
 }
 static int yts_request(char *buf,unsigned n,const char *query){
@@ -34,7 +37,8 @@ static int yts_request(char *buf,unsigned n,const char *query){
     if(mode){ /* the kind byte, and for the last three an id */
         query++;
         if(mode>=YM_INSIDE){
-            snprintf(f,sizeof f,"\"%s\":\"%.*s\",",mode==YM_INSIDE?"browseId":"videoId",(int)strcspn(query,"\x1e\x1f\"\\"),query);
+            int radio=mode==YM_INSIDE&&query[0]=='R'&&query[1]=='D';
+            snprintf(f,sizeof f,"\"%s\":\"%.*s\",%s",radio?"playlistId":mode==YM_INSIDE?"browseId":"videoId",(int)strcspn(query,"\x1e\x1f\"\\"),query,radio?"\"isAudioOnly\":true,":"");
             return yth_post(buf,n,path,f,2);
         }
     }
@@ -52,6 +56,7 @@ static void yts_emit(void){ /* the result that just ended */
     int song=ys.idl==11&&(ys.ll>0||(ys.mode==YM_INSIDE&&!ys.card))&&ys.tl&&!ys.browse;
     int box=ys.browse&&ys.tl&&(!memcmp(ys.id,"MPRE",4)||(!ys.card&&(!memcmp(ys.id,"UC",2)||!memcmp(ys.id,"VL",2))));
     if(!song&&!box)return;
+    if(ys.skip[0]&&!strncmp(ys.id,ys.skip,11))return;
     unsigned i=ys.seen++;
     int shown=i>=(unsigned)ys.page*YTS_ROWS&&ys.lines<YTS_ROWS;
     if(!shown&&!(ys.all&&song))return;
@@ -71,6 +76,8 @@ static void yts_key(const char *k,unsigned len){
     if(ys.music){ /* a row has columns of runs: the title, then "artist - album - length"; a card has a title and a subtitle */
         if(ys.mode>=YM_ALBUM_OF){ if(len==8&&!memcmp(k,"browseId",8))ys.pend=3; return; }
         if(len==31&&!memcmp(k,"musicResponsiveL",16)){ys.arm=1; return;}
+        if(ys.mode==YM_INSIDE&&len==26&&!memcmp(k,"playlistPanelVid",16)){ys.arm=3; return;} /* a radio's song */
+        if(ys.mode==YM_INSIDE&&!ys.olen&&len==10&&!memcmp(k,"playlistId",10)){ys.pend=4; return;}
         if(ys.artist&&len==23&&!memcmp(k,"musicTwoRowItemR",16)){ys.arm=2; return;}
         if(!ys.rdepth){
             if(len==16&&!memcmp(k,"straplineTextOne",16)){ys.want=5; ys.hl=0; ys.hdepth=yj.depth;}
@@ -78,6 +85,14 @@ static void yts_key(const char *k,unsigned len){
             return;
         }
         int top=yj.depth==ys.rdepth;
+        if(ys.panel){
+            if(top&&len==7&&!memcmp(k,"videoId",7))ys.pend=1;
+            else if(top&&len==5&&!memcmp(k,"title",5))ys.want=2;
+            else if(top&&len==10&&!memcmp(k,"lengthText",10))ys.want=3;
+            else if(top&&len==14&&!memcmp(k,"longBylineText",14))ys.want=4; /* "artist - album - year": the artist */
+            else if(len==4&&!memcmp(k,"text",4)&&ys.want)ys.pend=2;
+            return;
+        }
         if(top&&len==18&&!memcmp(k,"navigationEndpoint",16))ys.nav=1;
         else if(ys.nav&&len==8&&!memcmp(k,"browseId",8))ys.pend=3;
         else if(ys.card){
@@ -101,12 +116,13 @@ static void yts_key(const char *k,unsigned len){
         else if(len==15&&!memcmp(k,"shortBylineText",15)){ys.want=4; ys.cl=0;}
     }else if(len==4&&!memcmp(k,"text",4)&&ys.want)ys.pend=2;
 }
-static void yts_sbegin(void){ ys.cap=ys.pend==1?1:ys.pend==2?ys.want:ys.pend==3?6:0; if(ys.cap==1||ys.cap==6)ys.idl=0; ys.pend=0; }
+static void yts_sbegin(void){ ys.cap=ys.pend==1?1:ys.pend==2?ys.want:ys.pend==3?6:ys.pend==4?7:0; if(ys.cap==1||ys.cap==6)ys.idl=0; ys.pend=0; }
 static void yts_send(void){
     if(ys.cap==6){
         if(ys.mode>=YM_ALBUM_OF){ if(!ys.found&&!memcmp(ys.id,ys.mode==YM_ALBUM_OF?"MPRE":"UC",ys.mode==YM_ALBUM_OF?4:2))ys.found=1; }
         else ys.browse=1;
     }
+    if(ys.cap==7&&(ys.olen<8||strncmp(ys.olak,"OLAK5uy_",8)))ys.olen=0;
     ys.cap=0;
 }
 static void yts_chr(unsigned c){
@@ -123,7 +139,13 @@ static void yts_chr(unsigned c){
         if(c==0x2022||ys.sep==0xE280A2){ys.part++; ys.ll=0; ys.length[0]=0; return;}
         if(ys.part){ if(ys.ll<10&&((c>='0'&&c<='9')||c==':'))ys.length[ys.ll++]=(char)c; ys.length[ys.ll]=0; return; }
     }
+    if(ys.panel&&ys.cap==4){
+        ys.sep=(ys.sep<<8|(c&255))&0xFFFFFF;
+        if(c==0x2022||ys.sep==0xE280A2)ys.part=1;
+        if(ys.part)return;
+    }
     switch(ys.cap){
+    case 7: if(ys.olen<47){ys.olak[ys.olen++]=(char)c; ys.olak[ys.olen]=0;} break;
     case 1: case 6: if(ys.idl<47&&(((c|32)>='a'&&(c|32)<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'))ys.id[ys.idl++]=(char)c; ys.id[ys.idl]=0; break;
     case 2: if(c>=32&&c<127&&ys.tl<40&&!(c==' '&&(!ys.tl||ys.title[ys.tl-1]==' ')))ys.title[ys.tl++]=(char)c; break; /* the screen has no emoji */
     case 3: if(ys.ll<10&&((c>='0'&&c<='9')||c==':'))ys.length[ys.ll++]=(char)c; ys.length[ys.ll]=0; break;
@@ -136,7 +158,7 @@ static void yts_numend(void){}
 static int yts_punct(unsigned char c){
     ys.pend=0;
     if(ys.found)return 1;
-    if(c=='{'){ if(ys.arm){ys.card=ys.arm==2; ys.arm=0; ys.nav=ys.browse=0; ys.rdepth=yj.depth+1; ys.idl=ys.tl=ys.ll=ys.cl=0; ys.col=ys.part=0; ys.sep=0; ys.want=0; ys.length[0]=0;} }
+    if(c=='{'){ if(ys.arm){ys.card=ys.arm==2; ys.panel=ys.arm==3; ys.arm=0; ys.nav=ys.browse=0; ys.rdepth=yj.depth+1; ys.idl=ys.tl=ys.ll=ys.cl=0; ys.col=ys.part=0; ys.sep=0; ys.want=0; ys.length[0]=0;} }
     else if(c=='}'&&ys.rdepth){
         if(yj.depth+1==ys.rdepth){ys.rdepth=0; yts_emit(); return ys.done;}
         if(yj.depth==ys.rdepth)ys.want=ys.nav=0; /* the title, length or channel object is over */

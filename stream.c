@@ -292,6 +292,19 @@ static const char *list_rows(void){ /* what next and previous walk: the whole on
     return all&&track_step(all,vid,TRACK_NEXT,0,link,sizeof link)?all:saved_rows();
 }
 #define SEED (MODES&4?MODES>>8|1:0) /* 0: not shuffled */
+/* the list is over: go on with the album's or playlist's radio, and when that ends with the last song's */
+static void radio(void){
+    const char *at=(const char*)IN_FLASH(RET_AT),*olak=(const char*)IN_FLASH(ALL_AT)+160;
+    if(at[5]!=2||at[6]!=6)return;
+    const char *id=at+7; int len=(int)strcspn(id,"\x1f\x1e");
+    char seed[64],note[100];
+    if(!strncmp(id,"MPRE",4)&&!strncmp(olak,"OLAK5uy_",8))snprintf(seed,sizeof seed,"RDAMPL%.47s",olak);
+    else if(!strncmp(id,"VL",2))snprintf(seed,sizeof seed,"RDAMPL%.*s",len-2,id+2);
+    else snprintf(seed,sizeof seed,"RDAMVM%.11s",ask);
+    int n=snprintf(note,sizeof note,"0\x02\x06%s%s",seed,id+len);
+    if(n<=0||n>=(int)sizeof note)n=snprintf(note,sizeof note,"0\x02\x06%s",seed); /* the name does not fit */
+    watchdog_hw->scratch[3]=GO_ON_MAGIC; restart("SRC1",note,(unsigned)n);
+}
 static void step(int how){
     const char *rows=list_rows(); if(!rows)return;
     char link[64]; track_step(rows,vid,how,SEED,link,sizeof link);
@@ -303,7 +316,7 @@ void stream_next(void){
     if(MODES&4){step(TRACK_NEXT); step(TRACK_FIRST);} /* shuffled: round again until told to stop */
     if(track_next[0])play(track_next);
     if((MODES&3)==2)step(TRACK_FIRST);
-    if(list_rows()!=saved_rows())return; /* that was the whole of it */
+    if(list_rows()!=saved_rows()){radio(); return;} /* that was the whole of it */
     /* the page is over: the next one, if the list goes on */
     const char *rows=saved_rows(),*at=(const char*)IN_FLASH(RET_AT);
     char any[64]; if(!rows||at[4]>='9'||!track_step(rows,vid,TRACK_NEXT,0,any,sizeof any))return; /* not the list this song is on */
@@ -348,7 +361,7 @@ static int again(void){ /* the song's album or artist was found: now ask what is
     path=yts_path_for(query); yres=0; yts_start(searchrows,1200,0,query); keep_all(); return 1;
 }
 static void save_all(void){
-    static unsigned char head[FLASH_PAGE_SIZE]; memset(head,0,sizeof head); memcpy(head,"ALL1",4); strncpy((char*)head+4,query,sizeof head-5);
+    static unsigned char head[FLASH_PAGE_SIZE]; memset(head,0,sizeof head); memcpy(head,"ALL1",4); strncpy((char*)head+4,query,159); if(ys.olen)memcpy(head+160,ys.olak,ys.olen);
     unsigned n=(ys.alln/FLASH_PAGE_SIZE+1)*FLASH_PAGE_SIZE; memset(ys.all+ys.alln,0,n-ys.alln);
     uint32_t irq=save_and_disable_interrupts();
     flash_range_erase(ALL_AT,ALL_SIZE);
