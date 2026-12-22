@@ -11,6 +11,7 @@
 #include "hardware/sync.h"
 #include "lwip/dns.h"
 #include "lwip/altcp_tls.h"
+#include "altcp_tls_mbedtls_structs.h"
 #include "mbedtls/ssl.h"
 #include "store.h"
 #include "root_ca.h"
@@ -45,6 +46,8 @@ static void drop(void){
     if(pend){pbuf_free(pend); pend=NULL;}
     if(!pcb)return;
     altcp_recv(pcb,NULL); altcp_err(pcb,NULL);
+    altcp_mbedtls_state_t *tls=pcb->state; /* lwip forgets to free the bytes we refused: 1.5 KB or more lost each time, until no handshake fits */
+    if(tls&&tls->rx_app){pbuf_free(tls->rx_app); tls->rx_app=NULL;}
     if(altcp_close(pcb))altcp_abort(pcb);
     pcb=NULL;
 }
@@ -80,7 +83,7 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
         for(struct pbuf *q=p;q&&!yres;q=q->next) yres=resolving==1?ytp_feed(q->payload,q->len):yts_feed(q->payload,q->len);
         altcp_recved(c,p->tot_len); pbuf_free(p); heard=get_absolute_time(); return ERR_OK;
     }
-    if(body&&p->tot_len>RING-(wr-rd)){ /* no room for a whole TLS record: keep it, and stream_poll moves it in as the decoder eats (never wait here: core 0 also draws, and the decoder waits for that) */
+    if(body&&(pend||p->tot_len>RING-(wr-rd))){ /* behind a kept one everything waits, or the bytes change order */ /* no room for a whole TLS record: keep it, and stream_poll moves it in as the decoder eats (never wait here: core 0 also draws, and the decoder waits for that) */
         if(pend)return ERR_MEM;
         pend=p; poff=0; heard=get_absolute_time(); drain(); return ERR_OK;
     }
@@ -134,10 +137,12 @@ void stream_poll(void){
     if(n>0){if(pcb)altcp_recved(pcb,n); acked+=n;}
     if(over)return;
     if(body&&got>=total){over=1; drop(); __sev(); return;}
-    /* no bytes for 8 s (a 16 KB TLS record can take over 3 s on a weak link): the link is dead, open it again. A connection that failed: wait 1 s longer after each try, so memory and Wi-Fi recover */
+    /* Only used bytes are acknowledged, so while the ring holds more than the window minus one 16 KB TLS record the server may not finish the next record: that silence is ours, not a dead link */
+    if(pcb&&body&&wr-rd>TCP_WND-MBEDTLS_SSL_IN_CONTENT_LEN-1024)heard=get_absolute_time();
+    /* then 5 s of silence: open it again. A connection that failed: wait 1 s longer after each try */
     int64_t quiet=absolute_time_diff_us(heard,get_absolute_time());
-    if(pend||(pcb?quiet<8000000:quiet<1000000LL*tries))return;
-    static unsigned from; /* five tries in a row that bring nothing: give up */
+    if(pend||(pcb?quiet<5000000:quiet<1000000LL*tries))return;
+    static unsigned from; /* eight tries in a row that bring nothing: give up */
     if(got>from)tries=0;
     from=got;
     if(++tries>8)end("connection lost");
