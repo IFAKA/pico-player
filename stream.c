@@ -130,6 +130,16 @@ static void start(void){ /* ask for everything from byte `got` on */
     if(altcp_connect(pcb,&ip,443,connected))end("connect");
 }
 static void split(void),lookup(void);
+static int rejoin(void){ /* 1 = the Wi-Fi was lost, and joining it again is on its way */
+    int link=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA);
+    if(link==CYW43_LINK_UP)return 0;
+    if(link<=CYW43_LINK_DOWN){ /* not joining yet, or that failed */
+        char ssid[33]={0},pass[65]={0}; const unsigned char *net=IN_FLASH(NET_AT_OFF);
+        memcpy(ssid,net+12,32); memcpy(pass,net+12+33,64);
+        cyw43_arch_wifi_connect_async(ssid,pass[0]?pass:NULL,pass[0]?CYW43_AUTH_WPA2_MIXED_PSK:CYW43_AUTH_OPEN);
+    }
+    printf("joining the Wi-Fi again (link %d)\n",link); return 1;
+}
 void stream_poll(void){
     cyw43_arch_poll(); drain();
     if(redir){redir=0; drop(); split(); lookup(); tries=0; start(); return;}
@@ -148,6 +158,7 @@ void stream_poll(void){
     if(++tries>8)end("connection lost");
     int32_t rssi=0; cyw43_wifi_get_rssi(&cyw43_state,&rssi);
     stream_reconnects++; printf("connecting again at %u KB (ring %u, ring waits %u for %u ms, refused %u, pcb %d, signal %d dBm, link %d)\n",got/1024,wr-rd,spins,spun,memfull,pcb!=NULL,(int)rssi,cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA));
+    if(rejoin()){drop(); heard=get_absolute_time(); return;}
     printf("heap before %u",(unsigned)mallinfo().fordblks); drop(); printf(" after drop %u",(unsigned)mallinfo().fordblks); start(); printf(" after start %u\n",(unsigned)mallinfo().fordblks);
 }
 void stream_idle(void){heard=get_absolute_time(); tries=0;}
