@@ -15,6 +15,7 @@
 #include "ivd.h"
 #include "ih264d.h"
 #include "lcd.h"
+#include "picoapp.h"
 #include <string.h>
 #include "store.h"
 #include "font5x7.h"
@@ -382,6 +383,8 @@ void low_power(void){ /* 96 MHz: the screen's wire still runs at 48 MHz */
     clock_configure(clk_peri,0,CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,clock_get_hz(clk_sys),clock_get_hz(clk_sys));
     spi_set_baudrate(spi0,75000000);
 }
+APP_LABEL("yt music pins", "videos, songs, pictures");
+
 int main(void){
     clock_configure(clk_peri,0,CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,clock_get_hz(clk_sys),clock_get_hz(clk_sys));
     stdio_init_all();

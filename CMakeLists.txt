@@ -25,6 +25,7 @@ target_link_libraries(ytplay pico_stdlib pico_multicore hardware_clocks hardware
 if(BENCH)
   target_compile_definitions(ytplay PRIVATE BENCH="${BENCH}")
 endif()
+target_link_options(ytplay PRIVATE -Wl,--undefined=app_label) # picoapp.h
 pico_enable_stdio_usb(ytplay 1)
 pico_enable_stdio_uart(ytplay 0)
 pico_add_extra_outputs(ytplay)
