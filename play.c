@@ -432,7 +432,8 @@ int main(void){
             dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>MAXW)dw=MAXW;
             px0=(320-dw)/2; py0=(240-dh)/2;
             for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
-            lcd_bar(0,1,0); /* black round it; wipes the loading words */
+            if(has_thumb&&dw==320){has_thumb=0; rect(0,0,320,py0,0); rect(0,py0+dh,320,240-py0-dh,0);} /* black round it; the picture stays till the video covers it */
+            else lcd_bar(0,1,0); /* black round it; wipes the loading words */
             osd_on=0; hinted=0;
         }
         clock_line(); frozen=want_pause; /* about to pause: the decoder must leave this picture alone */

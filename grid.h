@@ -7,17 +7,22 @@
 #define TW 320
 #define TH 180
 #define TY 30 /* where the video will be, so the picture turns into it */
+#define JW 120 /* the pictures read: i.ytimg.com's "default" */
+#define JH 90
+#define PW 100 /* a picture in the grid */
+#define PH 56
 typedef struct {uint8_t count[17],sym[256];} huff_t;
 typedef struct {
     const uint8_t *p,*end; uint32_t bits; int left,w,h_;
     uint16_t q[4][64]; huff_t h[2][4]; 
     struct {int q,dc,ac,last;} c[3];
     uint8_t y[256],cb[64],cr[64];
-    uint16_t px[TW*TH];
+    uint16_t px[JW*JH];
+    uint16_t small[9][PH][PW]; /* the grid's pictures, kept so the chosen one can grow */
 } thumb_t;
 _Static_assert(sizeof(thumb_t)<=PICTURES,"the thumbnail needs more than the pictures' memory");
 #define T ((thumb_t*)pictures)
-static int loading;
+static int has_thumb,loading; static unsigned kept; /* bit i: small[i] is there */
 static const uint8_t zz[64]={0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63};
 /* 4096 * the cosines of the inverse transform */
 static const int16_t cs[64]={1448,2009,1892,1703,1448,1138,784,400,1448,1703,784,-400,-1448,-2009,-1892,-1138,1448,1138,-784,-2009,-1448,400,1892,1703,1448,400,-1892,-1138,1448,1703,-784,-2009,1448,-400,-1892,1138,1448,-1703,-784,2009,1448,-1138,-784,2009,-1448,-400,1892,-1703,1448,-1703,784,400,-1448,2009,-1892,1138,1448,-2009,1892,-1703,1448,-1138,784,-400};
@@ -68,7 +73,7 @@ static int thumb_read(const uint8_t *d,unsigned n){ /* 1 = it is in T->px */
         }
         else if(m==0xC0){
             if(len<17||s[5]!=3||s[7]!=0x22||s[10]!=0x11||s[13]!=0x11)return 0;
-            T->h_=s[1]<<8|s[2]; T->w=s[3]<<8|s[4]; if(!T->w||!T->h_||T->w>TW||T->h_>TH)return 0;
+            T->h_=s[1]<<8|s[2]; T->w=s[3]<<8|s[4]; if(!T->w||!T->h_||T->w>JW||T->h_>JH)return 0;
             for(int i=0;i<3;i++)T->c[i].q=s[8+i*3]&3; sized=1;
         }
         else if(m==0xDA){
@@ -91,8 +96,6 @@ static int thumb_read(const uint8_t *d,unsigned n){ /* 1 = it is in T->px */
     return 0;
 }
 /* ---- the grid ---- */
-#define PW 100
-#define PH 56
 static int cell_x(int i){return 3+i%3*107;}
 static int cell_y(int i){return 1+i/3*74;}
 /* the screen's letters are ASCII: an accented Latin letter loses its accent, any other sign is one '?' */
@@ -150,7 +153,7 @@ void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: it
     snprintf(b,sizeof b,"%-25.25s hjkl n/p %d / find q out",a,page+1); text(1,232,1,b,C_GREY);
 }
 int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
-    row_t r; int n=0; lcd_bar(0,1,0);
+    row_t r; int n=0; lcd_bar(0,1,0); kept=0;
     for(;n<9&&row_get(rows,n,&r);n++){
         char l[18]; const char *rest=r.title;
         rect(cell_x(n),cell_y(n),PW,PH,0x2104); number_of(n);
@@ -163,13 +166,34 @@ void grid_pic(int i,const unsigned char *jpg,unsigned n){
     if(!thumb_read(jpg,n))return;
     /* a 4:3 picture holds the 16:9 one between two black bars */
     int w=T->w,h=T->h_,used=w*9/16<h?w*9/16:h,top=(h-used)/2;
-    uint16_t out[PW];
     for(int y=0;y<PH;y++){
         const uint16_t *from=T->px+(top+y*used/PH)*w;
-        for(int x=0;x<PW;x++)out[x]=from[x*w/PW];
-        lcd_blit(cell_x(i),cell_y(i)+y,PW,1,(const uint8_t*)out);
+        for(int x=0;x<PW;x++)T->small[i][y][x]=from[x*w/PW];
+        lcd_blit(cell_x(i),cell_y(i)+y,PW,1,(const uint8_t*)T->small[i][y]);
     }
-    number_of(i);
+    number_of(i); kept|=1u<<i;
+}
+/* The chosen picture grows from its place in the grid to where the video will be, over the grid, in a quarter second. */
+static void grow(int i){
+    uint16_t *out=(uint16_t*)line[0];
+    int ox=cell_x(i),oy=cell_y(i),ow=PW,oh=PH;
+    uint32_t from=time_us_32(); int t;
+    do{
+        t=(int)((time_us_32()-from)/1000); if(t>250)t=250;
+        int k=256-(250-t)*(250-t)*256/62500; /* fast, then settling */
+        int x=cell_x(i)*(256-k)/256,y=(cell_y(i)*(256-k)+TY*k)/256,w=PW+(TW-PW)*k/256,h=PH+(TH-PH)*k/256;
+        for(int r=0;r<h;r++){
+            const uint16_t *s=T->small[i][r*PH/h];
+            for(int c=0;c<w;c++)out[c]=s[c*PW/w];
+            lcd_blit(x,y+r,w,1,(const uint8_t*)out);
+        }
+        /* black where it was and is no longer */
+        if(y>oy)rect(ox,oy,ow,y-oy,0);
+        if(oy+oh>y+h)rect(ox,y+h,ow,oy+oh-y-h,0);
+        if(x>ox)rect(ox,oy,x-ox,oh,0);
+        if(ox+ow>x+w)rect(x+w,oy,ox+ow-x-w,oh,0);
+        ox=x; oy=y; ow=w; oh=h;
+    }while(t<250);
 }
 /* ---- the loading screen ---- */
 /* The bar: red up to where the loading is, and a white piece that never stops running along it. A timer moves it, so it
@@ -187,9 +211,12 @@ static bool move(repeating_timer_t *t){
 }
 int loading_screen(void){return loading;}
 void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0;}
-void load_start(const char *title){ /* at once: a grey box where the video will be */
+void load_start(const char *title,int cell){ /* at once: the picture chosen in the grid (cell), or a grey box */
     char b[54],c[54]; load_end(); bar_fill=glint=0;
-    lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104); rect(0,TY+TH,320,3,0x4208);
+    has_thumb=cell>=0&&kept>>cell&1;
+    if(has_thumb){grow(cell); rect(0,0,320,TY,0); rect(0,TY+TH,320,240-TY-TH,0);}
+    else{lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104);}
+    rect(0,TY+TH,320,3,0x4208);
     plain(b,sizeof b,title,title+strlen(title)); line_of(c,53,b); text(1,8,1,c,C_WHITE);
     loading=1; animating=add_repeating_timer_ms(-30,move,0,&anim);
 }

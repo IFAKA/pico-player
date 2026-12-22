@@ -520,7 +520,7 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
         const char *id=strstr(link,"v=")+2;
         printf("\033]7777;snd;%s\007",link); /* the computer's sound */
         memcpy(vid,id,11); memcpy(ask,id,11); strcpy(url,link); remember();
-        load_start(track_title); load_step(40);
+        load_start(track_title,pick); load_step(40);
         load_step(120); drop();
         rd=wr=acked=got=total=0; over=0;
         strcpy(host,yth_host); path=ytp_path; resolving=1; yres=0; gridded=0; return;
