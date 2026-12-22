@@ -18,6 +18,7 @@
 #include <string.h>
 #include "store.h"
 #include "font5x7.h"
+#include "pico/stdio_usb.h"
 extern volatile int want;
 static int can_return; /* picoos has a list to show again */
 static void back_to_list(void);
@@ -388,7 +389,10 @@ int main(void){
     gpio_set_function(SCK,GPIO_FUNC_SPI); gpio_set_function(MOSI,GPIO_FUNC_SPI);
     const int pins[]={CS,DC,RST,BL}; for(int i=0;i<4;i++){gpio_init(pins[i]);gpio_put(pins[i],i<3);gpio_set_dir(pins[i],GPIO_OUT);}
     lcd_init(); lcd_bar(0,1,0); gpio_put(BL,1);
-    if(!stream_asks())sleep_ms(2500); /* let the Mac open USB first; the search box shows at once */
+    if(!stream_asks()){ /* let the Mac open USB first, no longer than it takes; the search box shows at once */
+        for(int i=0;i<250&&!stdio_usb_connected();i++)sleep_ms(10);
+        sleep_ms(100);
+    }
     can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
     stream_open();
     int dma=dma_ch=dma_claim_unused_channel(true); dma_channel_config c=dma_channel_get_default_config(dma);
