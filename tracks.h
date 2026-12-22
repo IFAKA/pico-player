@@ -12,7 +12,7 @@ static void track_find(const char *rows,const char *id,char *title,unsigned tn,c
         if(end-tab<12||memcmp(end-11,id,11))continue;
         const char *l=p; while(l<tab&&*l==' ')l++;
         const char *t=l; while(t<tab&&*t!=' ')t++;
-        track_copy(len,ln,l,t); if(t<tab)t++;
+        track_copy(len,ln,l,t); if(!strcmp(len,"-"))len[0]=0; if(t<tab)t++;
         const char *a=memchr(t,0x1f,(size_t)(tab-t));
         track_copy(title,tn,t,a?a:tab);
         if(a)track_copy(by,bn,a+1,tab);

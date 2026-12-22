@@ -7,7 +7,7 @@
 #include "ytplayer.h"
 #include "ytsearch.h"
 #include "tracks.h"
-static int music;
+static const char *query="words";
 static int fails;
 static char *search; static int page; /* set: run the search parser, writing its rows there */
 /* wrap json in an HTTP head (chunked or not), cut into random chunks, feed in random pieces; returns ytp_feed's last answer */
@@ -18,7 +18,7 @@ static int run(const char *head,const char *json,int chunked,unsigned seed){
         for(size_t i=0;i<n;){ size_t k=1+rand()%(n-i<1500?n-i:1500); w+=(size_t)snprintf((char*)buf+w,cap-w,"%zx\r\n",k); memcpy(buf+w,json+i,k); w+=k; memcpy(buf+w,"\r\n",2); w+=2; i+=k; }
         memcpy(buf+w,"0\r\n\r\n",5); w+=5;
     }else{ memcpy(buf+w,json,n); w+=n; }
-    if(search)yts_start(search,4096,page,music); else ytp_reset();
+    if(search)yts_start(search,4096,page,query); else ytp_reset();
     int r=0;
     for(size_t i=0;i<w&&r==0;){ size_t k=1+rand()%97; if(k>w-i)k=w-i; r=search?yts_feed(buf+i,(unsigned)k):ytp_feed(buf+i,(unsigned)k); i+=k; }
     free(buf); return r;
@@ -70,14 +70,21 @@ int main(int argc,char **argv){
             const char *m="{\"a\":[{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Song\"}]}}},"
                 "{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Art\"},{\"text\":\" \xe2\x80\xa2 \"},{\"text\":\"25/8\"},{\"text\":\" \\u2022 \"},{\"text\":\"6:08\"}]}}}],"
                 "\"menu\":{\"text\":\"mix\"},\"playlistItemData\":{\"videoId\":\"JseJETvMtHY\"}}}]}";
-            music=1; page=0; run(ok,m,1,5); yts_finish(); music=0;
+            query="\x02"; page=0; run(ok,m,1,5); yts_finish(); query="words";
             if(strcmp(rows,"    6:08 Song\x1f" "Art\thttps://music.youtube.com/watch?v=JseJETvMtHY\n")){printf("FAIL music row: %s",rows); fails++;} else printf("ok   music row\n");
             char two[400],ti[44],by[28],le[12],nx[64];
             snprintf(two,sizeof two,"%s    1:00 B\thttps://music.youtube.com/watch?v=BBBBBBBBBBB\n\x01" "1",rows);
             track_find(two,"JseJETvMtHY",ti,sizeof ti,by,sizeof by,le,sizeof le,nx,sizeof nx);
             if(strcmp(ti,"Song")||strcmp(by,"Art")||strcmp(le,"6:08")||strcmp(nx,"https://music.youtube.com/watch?v=BBBBBBBBBBB")){printf("FAIL track: %s|%s|%s|%s\n",ti,by,le,nx); fails++;} else printf("ok   track and the one after it\n");
         }
-        if(argc>2){
+        for(int i=3;i+1<argc;i+=2){ /* pairs: a query and the real answer to it */
+            FILE *f=fopen(argv[i+1],"rb"); if(!f){perror(argv[i+1]); return 2;}
+            fseek(f,0,SEEK_END); long sz=ftell(f); rewind(f); char *json=malloc(sz+1); if(fread(json,1,sz,f)!=(size_t)sz)return 2; json[sz]=0; fclose(f);
+            query=argv[i]; page=0; r=run(ok,json,1,9); int n=yts_finish();
+            printf("== %s: %d, %d rows, found %d %.*s\n%s",argv[i+1],r,n,ys.found,(int)ys.idl,ys.id,n?rows:""); if(!n&&!ys.found)fails++;
+            query="words"; free(json);
+        }
+        if(argc==3){
             FILE *f=fopen(argv[2],"rb"); if(!f){perror(argv[2]); return 2;}
             fseek(f,0,SEEK_END); long sz=ftell(f); rewind(f); char *json=malloc(sz+1); if(fread(json,1,sz,f)!=(size_t)sz)return 2; json[sz]=0; fclose(f);
             for(page=0;page<3;page++){ r=run(ok,json,1,9); int n=yts_finish(); printf("real search page %d (%ld bytes): %d, %d rows\n%s",page,sz,r,n,rows); if((page==0&&n!=8)||(page==2&&n))fails++; }

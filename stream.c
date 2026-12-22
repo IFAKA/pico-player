@@ -220,14 +220,23 @@ static void save_list(void){ /* what picoos shows again: "RET2", the page digit,
     flash_range_program(RET_AT+FLASH_PAGE_SIZE,rows,(ll/FLASH_PAGE_SIZE+1)*FLASH_PAGE_SIZE);
     restore_interrupts(irq);
 }
+static int again(void){ /* the song's album or artist was found: now ask what is inside, with the same name and way back */
+    if(resolving!=2||!ys.found)return 0;
+    ys.id[ys.idl]=0; char rest[sizeof query]; const char *r=query+2+strcspn(query+2,"\x1f\x1e"); strcpy(rest,r);
+    if(snprintf(query,sizeof query,"\x02\x06%s%s",ys.id,rest)>=96)query[2+ys.idl]=0;
+    path=yts_path_for(query); yres=0; yts_start(searchrows,1200,0,query); return 1;
+}
 static void resolve(void){ /* ask /player for the url of the video (it replaces url, then host and path point into it), or /search for a page of the list */
     status(resolving==1?"ASKING YOUTUBE":"SEARCHING"); if(resolving==1)ytp_reset(); start();
-    absolute_time_t limit=make_timeout_time_ms(30000);
-    while(!yres){
-        cyw43_arch_poll(); check_quit();
-        if(!pcb||time_reached(limit))break;
-    }
-    drop();
+    absolute_time_t limit;
+    do{
+        limit=make_timeout_time_ms(30000);
+        while(!yres){
+            cyw43_arch_poll(); check_quit();
+            if(!pcb||time_reached(limit))break;
+        }
+        drop();
+    }while(again()&&(start(),1));
     if(resolving==2){ /* the page full, or the answer over: whatever rows came are the page. None: an empty list says "nothing more" */
         if(yres<0&&!ys.lines&&!qpage)end("nothing found");
         yts_finish(); save_list(); watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();
@@ -264,7 +273,7 @@ void stream_open(void){
     else strcpy(url,saved);
     uint32_t irq=save_and_disable_interrupts(); flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); restore_interrupts(irq); /* one try per `yt` */
     static const char watch[]="https://www.youtube.com/watch?v=",song[]="https://music.youtube.com/watch?v="; /* no address yet: ask YouTube for it, here */
-    if(searching){resolving=2; strcpy(host,query[0]==2?"music.youtube.com":yth_host); path=yts_path;}
+    if(searching){resolving=2; strcpy(host,query[0]==2?"music.youtube.com":yth_host); path=yts_path_for(query);}
     else if(!strncmp(url,watch,sizeof watch-1)||(is_music=!strncmp(url,song,sizeof song-1))){
         const char *id=url+(is_music?sizeof song:sizeof watch)-1;
         if(strnlen(id,12)<11)end("bad address");
@@ -287,7 +296,7 @@ void stream_open(void){
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)end("TLS setup");
     lookup();
-    if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query[0]==2); resolve(); status("FINDING VIDEO"); lookup();}
+    if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query); resolve(); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
     while(!body){stream_poll(); check_quit();} /* the handshake needs the most memory: do it before the decoder */
