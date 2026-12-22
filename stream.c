@@ -220,6 +220,64 @@ static void save_list(void){ /* what picoos shows again: "RET2", the page digit,
     flash_range_program(RET_AT+FLASH_PAGE_SIZE,rows,(ll/FLASH_PAGE_SIZE+1)*FLASH_PAGE_SIZE);
     restore_interrupts(irq);
 }
+/* repeat and shuffle live in a watchdog register: each song is a restart, and they last until power off */
+#define MODES (watchdog_hw->scratch[2]) /* bits 0..1: 0 off, 1 this song, 2 this page; bit 2: shuffle */
+#define GO_ON_MAGIC 0x676f6f6eu /* in watchdog scratch 3: after this search, play its first song */
+static void restart(const char *what,const char *text,unsigned n){ /* `what` + text for the next start of the player */
+    multicore_reset_core1(); /* flash is about to be written: nothing else may run from it */
+    static unsigned char page[FLASH_PAGE_SIZE]; memset(page,0,sizeof page); memcpy(page,what,4); memcpy(page+4,text,n<sizeof page-5?n:sizeof page-5);
+    save_and_disable_interrupts();
+    flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); flash_range_program(URL_AT,page,sizeof page);
+    watchdog_hw->scratch[0]=PLAY_MAGIC; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
+}
+static void play(const char *link){
+    printf("\033]7777;snd;%s\007",link); sleep_ms(50); /* the computer's sound moves on too */
+    restart("URL1",link,strlen(link));
+}
+static const char *saved_rows(void){
+    const char *at=(const char*)IN_FLASH(RET_AT);
+    return !memcmp(at,"RET2",4)&&memchr(at+FLASH_PAGE_SIZE,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE)?at+FLASH_PAGE_SIZE:NULL;
+}
+static void step(int how){
+    const char *rows=saved_rows(); if(!rows)return;
+    char link[64]; track_step(rows,vid,how,time_us_32()>>3,link,sizeof link);
+    if(link[0])play(link);
+}
+void stream_next(void){
+    if(!is_music){ if(track_next[0])play(track_next); return; }
+    if(MODES&4)step(TRACK_SHUFFLE);
+    if(track_next[0])play(track_next);
+    if((MODES&3)==2)step(TRACK_FIRST);
+    /* the page is over: the next one, if the list goes on */
+    const char *rows=saved_rows(),*at=(const char*)IN_FLASH(RET_AT);
+    char last[64]; if(!rows||at[4]>='9')return;
+    track_step(rows,vid,TRACK_PREV,0,last,sizeof last); if(!last[0])return; /* not the list this song is on */
+    char note[100]; int n=snprintf(note,sizeof note,"%c%s",at[4]+1,at+5);
+    if(n<=0||n>=(int)sizeof note)return;
+    watchdog_hw->scratch[3]=GO_ON_MAGIC; restart("SRC1",note,(unsigned)n);
+}
+void stream_prev(void){ if(is_music)step(TRACK_PREV); }
+void stream_ended(void){
+    if(!is_music)return;
+    if((MODES&3)==1){ char link[64]; snprintf(link,sizeof link,"https://music.youtube.com/watch?v=%s",vid); play(link); }
+    stream_next();
+}
+const char *stream_mode(int key){
+    unsigned m=MODES;
+    if(key=='r')m=(m&~3u)|((m&3)+1)%3; else m^=4;
+    MODES=m;
+    if(key=='s')return m&4?"SHUFFLE ON":"SHUFFLE OFF";
+    return (m&3)==1?"REPEAT SONG":(m&3)==2?"REPEAT PAGE":"REPEAT OFF";
+}
+void stream_about(int key){
+    if(!is_music)return;
+    const char *at=(const char*)IN_FLASH(RET_AT),*back=saved_rows()?at+6:""; /* past the page digit and \x02 */
+    const char *name=key=='a'?track_title:track_by;
+    char note[100]; int n=snprintf(note,sizeof note,"0\x02%c%s\x1f%.24s",key=='a'?7:14,vid,name);
+    if(n+strlen(back)+2<sizeof note)n+=snprintf(note+n,sizeof note-n,"\x1e%s",back);
+    printf("\033]7777;p\007"); sleep_ms(50);
+    restart("SRC1",note,(unsigned)n);
+}
 static int again(void){ /* the song's album or artist was found: now ask what is inside, with the same name and way back */
     if(resolving!=2||!ys.found)return 0;
     ys.id[ys.idl]=0; char rest[sizeof query]; const char *r=query+2+strcspn(query+2,"\x1f\x1e"); strcpy(rest,r);
@@ -239,7 +297,13 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
     }while(again()&&(start(),1));
     if(resolving==2){ /* the page full, or the answer over: whatever rows came are the page. None: an empty list says "nothing more" */
         if(yres<0&&!ys.lines&&!qpage)end("nothing found");
-        yts_finish(); save_list(); watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();
+        yts_finish(); save_list();
+        if(watchdog_hw->scratch[3]==GO_ON_MAGIC){
+            watchdog_hw->scratch[3]=0;
+            char link[64]; track_step(ys.out,"",TRACK_FIRST,0,link,sizeof link);
+            if(link[0])play(link);
+        }
+        watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();
     }
     if(yres!=1)end(yres<0?"YouTube said no":"no answer from YouTube");
     resolving=0; split(); printf("address found\n");
@@ -248,15 +312,6 @@ static void remember(void){ /* this video's words and the next one's link, from 
     const char *at=(const char*)IN_FLASH(RET_AT),*rows=at+FLASH_PAGE_SIZE; char len[12];
     if(!memcmp(at,"RET2",4)&&memchr(rows,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE))
         track_find(rows,vid,track_title,sizeof track_title,track_by,sizeof track_by,len,sizeof len,track_next,sizeof track_next);
-}
-void stream_next(void){
-    if(!track_next[0])return;
-    printf("\033]7777;snd;%s\007",track_next); sleep_ms(50); /* the computer's sound moves on too */
-    multicore_reset_core1(); /* flash is about to be written: nothing else may run from it */
-    static unsigned char page[FLASH_PAGE_SIZE]; memcpy(page,"URL1",4); strcpy((char*)page+4,track_next);
-    save_and_disable_interrupts();
-    flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); flash_range_program(URL_AT,page,sizeof page);
-    watchdog_hw->scratch[0]=PLAY_MAGIC; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
 }
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;

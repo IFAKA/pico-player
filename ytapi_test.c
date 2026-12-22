@@ -84,6 +84,14 @@ int main(int argc,char **argv){
             printf("== %s: %d, %d rows, found %d %.*s\n%s",argv[i+1],r,n,ys.found,(int)ys.idl,ys.id,n?rows:""); if(!n&&!ys.found)fails++;
             query="words"; free(json);
         }
+        {
+            const char *l="    1:00 a\thttps://music.youtube.com/watch?v=AAAAAAAAAAA\n       - alb\tb:MPREb_1234567890\n    1:00 c\thttps://music.youtube.com/watch?v=CCCCCCCCCCC\n\x01" "1";
+            char a[64],b[64],c[64],d[64]; int bad=0;
+            track_step(l,"AAAAAAAAAAA",TRACK_NEXT,0,a,64); track_step(l,"CCCCCCCCCCC",TRACK_PREV,0,b,64);
+            track_step(l,"CCCCCCCCCCC",TRACK_NEXT,0,c,64); bad|=c[0]!=0;
+            for(unsigned s=0;s<9;s++){ track_step(l,"AAAAAAAAAAA",TRACK_SHUFFLE,s,d,64); bad|=!strstr(d,"CCCCCCCCCCC"); }
+            if(bad||!strstr(a,"CCCCCCCCCCC")||!strstr(b,"AAAAAAAAAAA")){printf("FAIL steps %s|%s|%s\n",a,b,c); fails++;} else printf("ok   next, previous, shuffle pass over albums\n");
+        }
         if(argc==3){
             FILE *f=fopen(argv[2],"rb"); if(!f){perror(argv[2]); return 2;}
             fseek(f,0,SEEK_END); long sz=ftell(f); rewind(f); char *json=malloc(sz+1); if(fread(json,1,sz,f)!=(size_t)sz)return 2; json[sz]=0; fclose(f);

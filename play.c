@@ -201,7 +201,7 @@ static void __noinline overlay(uint16_t *o,int sy,int x0,int w){ /* in flash: RA
     put_icon(o,sy,x0,w,56,223,state==0?ic_play:state==1?ic_pause:ic_wait,2,C_CYAN);
     static const struct {int x; const uint8_t *icon; const char *key;} hint[]={{100,ic_next,"n"},{140,ic_list,"b"},{180,ic_search,"/"},{220,ic_quit,"q"}};
     for(int i=0;i<4;i++){
-        if((i==0&&!track_next[0])||((i==1||i==2)&&!can_return))continue;
+        if((i==0&&!track_next[0]&&!is_music)||((i==1||i==2)&&!can_return))continue;
         put_icon(o,sy,x0,w,hint[i].x,227,hint[i].icon,1,C_DIM); put_text(o,sy,x0,w,hint[i].x+10,227,hint[i].key,C_DIM);
     }
 }
@@ -323,6 +323,10 @@ static void clock_line(void){ /* once per picture: over a video the controls hid
 static void leave_keys(int c){ /* the keys that end the player */
     if(c=='q')back_to_os();
     if(c=='n')stream_next();
+    if(c=='p')stream_prev();
+    if(c=='r'||c=='s')status(stream_mode(c));
+    if(c=='-'||c=='=')printf("\033]7777;v;%c\007",c=='-'?'-':'+');
+    if(can_return&&(c=='a'||c=='i'))stream_about(c);
     if(can_return&&c=='b')back_to_list();
     if(can_return&&c=='/'){watchdog_hw->scratch[1]=RET_SEARCH; back_to_os();}
 }
@@ -369,7 +373,7 @@ int main(void){
                 for(int i=0;i<2;i++)printf("%s: %u decoded, %u us each, worst %u, errors %u\n",i?"B":"P/I",ndec[i],ndec[i]?tdec[i]/ndec[i]:0,wdec[i],errs);
                 prof_print();
 #endif
-                printf("video ended\n"); if(is_music)stream_next(); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
+                printf("video ended\n"); stream_ended(); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
             watchdog_update(); stream_poll(); keys();
             if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); status("BUFFERING"); stalled=1;}
         }
