@@ -2194,7 +2194,7 @@ WORD16 ih264d_allocate_dynamic_bufs(dec_struct_t * ps_dec)
 
     size = ALIGN64(u4_luma_size) + ALIGN64(u4_chroma_size);
     size *= ps_dec->u1_pic_bufs;
-    pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size);
+    pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 256, size); /* 256 marks the pictures: the app keeps them in its own block */
     RETURN_IF((NULL == pv_buf), IV_FAIL);
     memset(pv_buf, 0, size);
     ps_dec->pu1_pic_buf_base = pv_buf;

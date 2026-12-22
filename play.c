@@ -45,12 +45,12 @@ int app_frame(const UWORD8 *y,const UWORD8 *uv,int ys,int uvs,int w,int h){
     fy=y;fuv=uv;fys=ys;fuvs=uvs;fw=w;fh=h;fdue=due; __dmb(); full=1; __sev();
     return 1;
 }
-/* The decoder's four 256x144 pictures are one 216 KB block. It is set aside here, because by the time
+/* The decoder's pictures (up to four 256x144) are one 216 KB block. It is set aside here, because by the time
    the decoder asks, Wi-Fi and TLS have left the free memory in pieces. */
 #define PICTURES 221184
 static unsigned char pictures[PICTURES] __attribute__((aligned(128)));
 static void *al(void *c,WORD32 a,WORD32 n){
-    if(n>PICTURES/2&&n<=PICTURES)return pictures;
+    if(a==256&&n<=PICTURES)return pictures; /* the decoder's pictures, whatever their number (2 for 1 reference frame, up to 4) */
     void *p=memalign(16,n);
     if(!p){struct mallinfo mi=mallinfo(); printf("video failed: out of memory (%d bytes asked, %d free in pieces)\n",(int)n,mi.fordblks); sleep_ms(8000); back_after_error();}
     return p;
