@@ -23,7 +23,7 @@ extern volatile int want;
 static int can_return; /* picoos has a list to show again */
 static void back_to_list(void);
 #include "hardware/watchdog.h"
-static void back_to_list(void){watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();}
+static void back_to_list(void){stream_grid(); watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();}
 
 #define CS 17
 #define SCK 18
@@ -229,9 +229,9 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
         int c=*t,w=6*sc,h=8*sc,n=0; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
         for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:0; px[n++]=on?fg&255:0;}
         uint8_t cc[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},rr[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
-        lcd_io_cmd(0x2A,cc,4); lcd_io_cmd(0x2B,rr,4);
+        lcd_busy++; lcd_io_cmd(0x2A,cc,4); lcd_io_cmd(0x2B,rr,4);
         gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
-        spi_write_blocking(spi0,px,n); gpio_put(CS,1);
+        spi_write_blocking(spi0,px,n); gpio_put(CS,1); lcd_busy--;
     }
 }
 void notice(const char *t){ /* no picture on the screen: one line, centred, big */
@@ -245,6 +245,15 @@ void box_draw(int music,const char *words,int up){
     text(4,200,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
     text(4,222,1,"Enter search   Esc back",C_DIM);
 }
+static void rect(int x,int y,int w,int h,int colour){
+    uint8_t buf[640],col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C;
+    for(int i=0;i<w;i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
+    lcd_busy++; lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
+    gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
+    for(int r=0;r<h;r++)spi_write_blocking(spi0,buf,w*2);
+    gpio_put(CS,1); lcd_busy--;
+}
+#include "grid.h"
 static void cut_word(char *w){ size_t n=strlen(w); while(n&&w[n-1]==' ')n--; while(n&&w[n-1]!=' ')n--; w[n]=0; }
 int box_key(char *w,unsigned cap,int *changed){ /* one key, if any: 1 Enter, -1 leave */
     int c=getchar_timeout_us(0); *changed=c>=0; if(c<0)return 0;
@@ -284,20 +293,12 @@ static void paint_sides(void){ /* the controls' rows where there is no picture *
     }
 }
 static void redraw(void){ if(frozen)frame(); paint_sides(); dirty=0; } /* a picture is only ours while `frozen` */
-static void rect(int x,int y,int w,int h,int colour){
-    uint8_t buf[640],col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C;
-    for(int i=0;i<w;i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
-    lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
-    gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
-    for(int r=0;r<h;r++)spi_write_blocking(spi0,buf,w*2);
-    gpio_put(CS,1);
-}
 void lcd_bar(int done,int total,int colour){ /* loading and errors: a line at the bottom; colour 0 = clear the screen */
     int w=colour?(int)((long long)done*320/total):320,y=colour?226:0,h=colour?4:240;
     if(w)rect(0,y,w,h,colour);
 }
 void status(const char *t){ /* loading: words; with a picture: the icon by the clock */
-    if(!hinted){notice(t); return;}
+    if(!hinted){if(!loading)notice(t); return;}
     state=!*t?0:!strcmp(t,"PAUSED")?1:2; redraw();
 }
 void back_after_error(void){if(can_return)back_to_list(); back_to_os();}
@@ -394,7 +395,8 @@ int main(void){
         sleep_ms(100);
     }
     can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
-    stream_open();
+    stream_open(); load_end();
+    can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
     int dma=dma_ch=dma_claim_unused_channel(true); dma_channel_config c=dma_channel_get_default_config(dma);
     channel_config_set_transfer_data_size(&c,DMA_SIZE_8); channel_config_set_dreq(&c,spi_get_dreq(spi0,true));
     dma_channel_configure(dma,&c,&spi_get_hw(spi0)->dr,0,0,false);
@@ -430,7 +432,8 @@ int main(void){
             dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>MAXW)dw=MAXW;
             px0=(320-dw)/2; py0=(240-dh)/2;
             for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
-            lcd_bar(0,1,0); /* black round it; wipes the loading words */
+            if(has_thumb&&dw==320){has_thumb=0; rect(0,0,320,py0,0); rect(0,py0+dh,320,240-py0-dh,0);} /* black round it; the thumbnail stays till the video covers it */
+            else lcd_bar(0,1,0); /* black round it; wipes the loading words */
             osd_on=0; hinted=0;
         }
         clock_line(); frozen=want_pause; /* about to pause: the decoder must leave this picture alone */

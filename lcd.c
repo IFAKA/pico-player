@@ -10,10 +10,14 @@ static void window(int x, int y, int w, int h)
     lcd_io_cmd(0x2B, r, 4);
 }
 
+volatile int lcd_busy; /* someone is in the middle of drawing: the loading bar's timer waits */
+
 void lcd_blit(int x, int y, int w, int h, const uint8_t *px)
 {
+    lcd_busy++;
     window(x, y, w, h);
     lcd_io_cmd(0x2C, px, (size_t)w * (size_t)h * 2);
+    lcd_busy--;
 }
 
 void lcd_init(void)

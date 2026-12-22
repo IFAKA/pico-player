@@ -2,7 +2,7 @@
  * as the lines `LENGTH title \x1f channel TAB https://www.youtube.com/watch?v=ID` that the list on screen uses (picoos counts the newlines). Live streams (no
  * length) are left out: the player cannot play them yet. Needs ythttp.h and ytjson.h first. Reading stops when the page is full.
  * Words that start with \x02 are a YouTube Music search (songs only): the same rows, with music.youtube.com links. */
-#define YTS_ROWS 8
+#define YTS_ROWS (ys.music?8:9) /* videos: a 3x3 grid */
 /* After \x02 one byte may say what is wanted (none: songs): \x03 albums, \x04 artists, \x05 playlists; \x06 + id: what is inside
  * an album, artist or playlist (rows that are albums link "b:ID"); \x07 / \x0e + video id: find that song's album / artist
  * (ys.found then says so, ys.id has its id). What follows \x1f or \x1e is for picoos (name, the way back). */

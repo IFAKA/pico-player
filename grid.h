@@ -1,0 +1,225 @@
+/* The pictures of the video search: a 3x3 grid to choose from, and the loading screen of the one chosen (its picture
+ * blurred, then sharp, and a bar that never stops). Part of play.c. The JPEG reader takes only what i.ytimg.com sends
+ * (baseline, 4:2:0, up to 320x180). All its memory is pictures[], which the video decoder is not using yet. */
+#pragma GCC push_options
+#pragma GCC optimize ("Os") /* the player's slot in flash is nearly full */
+#include <stddef.h>
+#define TW 320
+#define TH 180
+#define TY 30 /* where the video will be, so the picture turns into it */
+typedef struct {uint8_t count[17],sym[256];} huff_t;
+typedef struct {
+    const uint8_t *p,*end; uint32_t bits; int left,w,h_;
+    uint16_t q[4][64]; huff_t h[2][4]; 
+    struct {int q,dc,ac,last;} c[3];
+    uint8_t y[256],cb[64],cr[64];
+    uint16_t px[TW*TH];
+    uint8_t small[TH/8][TW/8][3]; /* for the blur */
+} thumb_t;
+_Static_assert(sizeof(thumb_t)<=PICTURES,"the thumbnail needs more than the pictures' memory");
+#define T ((thumb_t*)pictures)
+static int has_thumb,loading;
+static const uint8_t zz[64]={0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63};
+/* 4096 * the cosines of the inverse transform */
+static const int16_t cs[64]={1448,2009,1892,1703,1448,1138,784,400,1448,1703,784,-400,-1448,-2009,-1892,-1138,1448,1138,-784,-2009,-1448,400,1892,1703,1448,400,-1892,-1138,1448,1703,-784,-2009,1448,-400,-1892,1138,1448,-1703,-784,2009,1448,-1138,-784,2009,-1448,-400,1892,-1703,1448,-1703,784,400,-1448,2009,-1892,1138,1448,-2009,1892,-1703,1448,-1138,784,-400};
+static int bit(void){
+    if(!T->left){
+        int b=T->p<T->end?*T->p:0; if(b==0xFF&&T->p+1<T->end&&T->p[1])b=0; else T->p+=b==0xFF?2:1; /* FF00 is FF; a marker is not data */
+        T->bits=b; T->left=8;
+    }
+    return T->bits>>--T->left&1;
+}
+static int symbol(const huff_t *h){
+    for(int n=1,code=0,first=0,at=0;n<=16;n++){
+        code|=bit(); if(code-first<h->count[n])return h->sym[(at+code-first)&255];
+        at+=h->count[n]; first=(first+h->count[n])<<1; code<<=1;
+    }
+    return 0;
+}
+static int number(int n){ int x=0; for(int i=0;i<n;i++)x=x<<1|bit(); return n&&x<1<<(n-1)?x-(1<<n)+1:x; }
+static void block(int ci,uint8_t *out,int stride){
+    int f[64]={0},t[64]; const uint16_t *q=T->q[T->c[ci].q];
+    T->c[ci].last+=number(symbol(&T->h[0][T->c[ci].dc])&15); f[0]=T->c[ci].last*q[0];
+    for(int k=1;k<64;k++){
+        int s=symbol(&T->h[1][T->c[ci].ac]),n=s&15;
+        if(!n){if(s!=0xF0)break; k+=15; continue;}
+        k+=s>>4; int x=number(n); if(k<64)f[zz[k]]=x*q[k];
+    }
+    for(int v=0;v<8;v++)for(int x=0;x<8;x++){int a=0; for(int u=0;u<8;u++)a+=f[v*8+u]*cs[x*8+u]; t[v*8+x]=a>>6;}
+    for(int x=0;x<8;x++)for(int y=0;y<8;y++){int a=0; for(int v=0;v<8;v++)a+=t[v*8+x]*cs[y*8+v]; a=(a+(128<<18)+(1<<17))>>18; out[y*stride+x]=a<0?0:a>255?255:(uint8_t)a;}
+}
+static uint16_t rgb(int y,int cb,int cr){
+    cb-=128; cr-=128;
+    int r=y+(359*cr>>8),g=y-((88*cb+183*cr)>>8),b=y+(454*cb>>8);
+    r=r<0?0:r>255?255:r; g=g<0?0:g>255?255:g; b=b<0?0:b>255?255:b;
+    return (r&0xF8)<<8|(g&0xFC)<<3|b>>3;
+}
+static int thumb_read(const uint8_t *d,unsigned n){ /* 1 = it is in T->px */
+    const uint8_t *p=d+2,*end=d+n; int sized=0;
+    if(n<4||d[0]!=0xFF||d[1]!=0xD8)return 0;
+    memset(T,0,offsetof(thumb_t,px));
+    while(p+4<=end&&p[0]==0xFF){
+        int m=p[1],len=p[2]<<8|p[3]; const uint8_t *s=p+4,*e=p+2+len; if(e>end||len<2)return 0;
+        if(m==0xDB)while(s+65<=e){int id=*s&3; if(*s++>>4)return 0; for(int i=0;i<64;i++)T->q[id][i]=*s++;}
+        else if(m==0xC4)while(s+17<=e){
+            huff_t *h=&T->h[*s>>4&1][*s&3]; s++; int total=0;
+            for(int i=1;i<=16;i++)total+=h->count[i]=*s++;
+            if(total>256||s+total>e)return 0;
+            memcpy(h->sym,s,total); s+=total;
+        }
+        else if(m==0xC0){
+            if(len<17||s[5]!=3||s[7]!=0x22||s[10]!=0x11||s[13]!=0x11)return 0;
+            T->h_=s[1]<<8|s[2]; T->w=s[3]<<8|s[4]; if(!T->w||!T->h_||T->w>TW||T->h_>TH)return 0;
+            for(int i=0;i<3;i++)T->c[i].q=s[8+i*3]&3; sized=1;
+        }
+        else if(m==0xDA){
+            if(!sized||len<12||s[0]!=3)return 0;
+            for(int i=0;i<3;i++){T->c[i].dc=s[2+i*2]>>4&3; T->c[i].ac=s[2+i*2]&3;}
+            T->p=e; T->end=end;
+            for(int my=0;my<(T->h_+15)/16;my++)for(int mx=0;mx<(T->w+15)/16;mx++){
+                for(int i=0;i<4;i++)block(0,T->y+(i>>1)*128+(i&1)*8,16);
+                block(1,T->cb,8); block(2,T->cr,8);
+                for(int y=0;y<16&&my*16+y<T->h_;y++)for(int x=0;x<16&&mx*16+x<T->w;x++){
+                    uint16_t c=rgb(T->y[y*16+x],T->cb[(y/2)*8+x/2],T->cr[(y/2)*8+x/2]);
+                    T->px[(my*16+y)*T->w+mx*16+x]=c>>8|c<<8; /* the screen takes the high byte first */
+                }
+            }
+            return 1;
+        }
+        else if(m==0xC2||m==0xDD)return 0;
+        p=e;
+    }
+    return 0;
+}
+/* ---- the grid ---- */
+#define PW 100
+#define PH 56
+static int cell_x(int i){return 3+i%3*107;}
+static int cell_y(int i){return 1+i/3*74;}
+/* the screen's letters are ASCII: an accented Latin letter loses its accent, any other sign is one '?' */
+static void plain(char *out,int cap,const char *s,const char *end){
+    static const char latin[]="AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+    int n=0;
+    while(s<end&&n+1<cap){
+        unsigned char c=*s++;
+        if(c<0x80){out[n++]=c; continue;}
+        if(c==0xC3&&s<end){out[n++]=latin[*s++&63]; continue;}
+        while(s<end&&(*s&0xC0)==0x80)s++;
+        out[n++]='?';
+    }
+    out[n]=0;
+}
+typedef struct {char length[12],title[108],by[30]; const char *link; int linklen;} row_t;
+static int row_get(const char *rows,int i,row_t *r){ /* `LENGTH title \x1f channel TAB link`, one a line; \x01 starts another page */
+    const char *p=rows;
+    for(;;){
+        const char *e=p+strcspn(p,"\n\1");
+        const char *tab=memchr(p,'\t',e-p); if(!tab)return 0;
+        if(!i--){
+            while(*p==' ')p++;
+            const char *sp=memchr(p,' ',tab-p),*us=memchr(p,31,tab-p); if(!sp)return 0;
+            if(!us)us=tab;
+            plain(r->length,sizeof r->length,p,sp); plain(r->title,sizeof r->title,sp+1,us);
+            plain(r->by,sizeof r->by,us<tab?us+1:tab,tab);
+            r->link=tab+1; r->linklen=(int)(e-tab-1); return 1;
+        }
+        if(*e!='\n')return 0;
+        p=e+1;
+    }
+}
+int grid_link(const char *rows,int i,char *out,unsigned cap){
+    row_t r; if(!row_get(rows,i,&r)||r.linklen<=0||(unsigned)r.linklen>=cap)return 0;
+    memcpy(out,r.link,r.linklen); out[r.linklen]=0; return 1;
+}
+static const char *line_of(char *out,int w,const char *s){ /* up to w letters into out, broken between words; returns the rest */
+    int n=strlen(s),k=n;
+    if(n>w){k=w; while(k>w/2&&s[k]!=' ')k--; if(s[k]!=' ')k=w;}
+    snprintf(out,w+1,"%.*s",k,s); s+=k; while(*s==' ')s++; return s;
+}
+static void frame_of(int i,int colour){
+    int x=cell_x(i),y=cell_y(i);
+    rect(x-2,y-1,PW+4,1,colour); rect(x-2,y+PH,PW+4,1,colour); rect(x-2,y,2,PH,colour); rect(x+PW,y,2,PH,colour);
+}
+static void number_of(int i){ char n[2]={'1'+i,0}; text(cell_x(i),cell_y(i),1,n,C_WHITE); }
+void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: its frame, and all of its words at the bottom */
+    row_t r; char a[54],b[54];
+    if(old>=0)frame_of(old,0);
+    if(!row_get(rows,sel,&r))return;
+    frame_of(sel,C_CYAN);
+    line_of(a,53,r.title); snprintf(b,sizeof b,"%-53s",a); text(1,223,1,b,C_WHITE);
+    snprintf(a,sizeof a,"%s  %s",r.length,r.by);
+    snprintf(b,sizeof b,"%-30.30s n/p page %d / find q out",a,page+1); text(1,232,1,b,C_GREY);
+}
+int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
+    row_t r; int n=0; lcd_bar(0,1,0);
+    for(;n<9&&row_get(rows,n,&r);n++){
+        char l[18]; const char *rest=r.title;
+        rect(cell_x(n),cell_y(n),PW,PH,0x2104); number_of(n);
+        for(int k=0;k<2;k++){rest=line_of(l,17,rest); text(cell_x(n),cell_y(n)+57+8*k,1,l,C_GREY);}
+    }
+    if(n)grid_mark(rows,-1,0,page);
+    return n;
+}
+void grid_pic(int i,const unsigned char *jpg,unsigned n){
+    if(!thumb_read(jpg,n))return;
+    /* a 4:3 picture holds the 16:9 one between two black bars */
+    int w=T->w,h=T->h_,used=w*9/16<h?w*9/16:h,top=(h-used)/2;
+    uint16_t out[PW];
+    for(int y=0;y<PH;y++){
+        const uint16_t *from=T->px+(top+y*used/PH)*w;
+        for(int x=0;x<PW;x++)out[x]=from[x*w/PW];
+        lcd_blit(cell_x(i),cell_y(i)+y,PW,1,(const uint8_t*)out);
+    }
+    number_of(i);
+}
+/* ---- the loading screen ---- */
+/* blurred: one colour from each 8x8 square, and a smooth blend between them */
+static void thumb_blur(void){
+    uint8_t *out=(uint8_t*)line[0];
+    enum{W=TW/8,H=TH/8};
+    uint8_t (*small)[W][3]=T->small;
+    for(int j=0;j<H;j++)for(int i=0;i<W;i++){
+        unsigned r=0,g=0,b=0;
+        for(int y=0;y<8;y++)for(int x=0;x<8;x++){uint16_t c=T->px[(j*8+y)*TW+i*8+x]; c=c>>8|c<<8; r+=c>>11; g+=c>>5&63; b+=c&31;}
+        small[j][i][0]=r/64; small[j][i][1]=g/64; small[j][i][2]=b/64;
+    }
+    for(int y=0;y<TH;y++){
+        int v=y<4?0:y-4,j=v/8,fy=v%8; if(j>=H-1)j=H-2,fy=8;
+        for(int x=0;x<TW;x++){
+            int u=x<4?0:x-4,i=u/8,fx=u%8; if(i>=W-1)i=W-2,fx=8;
+            unsigned c[3];
+            for(int k=0;k<3;k++)c[k]=((small[j][i][k]*(8-fx)+small[j][i+1][k]*fx)*(8-fy)+(small[j+1][i][k]*(8-fx)+small[j+1][i+1][k]*fx)*fy)/64;
+            unsigned o=c[0]<<11|c[1]<<5|c[2]; out[x*2]=o>>8; out[x*2+1]=o;
+        }
+        lcd_blit(0,TY+y,TW,1,out);
+    }
+}
+/* The bar: red up to where the loading is, and a white piece that never stops running along it. A timer moves it, so it
+ * goes on while the Pico is busy with a handshake. It draws only when nothing else is drawing (lcd_busy). */
+#define GLINT 32
+static int bar_fill,glint; static repeating_timer_t anim; static int animating;
+static void piece(int x,int w,int colour){
+    uint8_t out[8*3*2]; for(int i=0;i<w*3;i++){out[2*i]=colour>>8; out[2*i+1]=colour;}
+    lcd_blit(x,TY+TH,w,3,out);
+}
+static bool move(repeating_timer_t *t){
+    if(lcd_busy)return true;
+    int tail=(glint+320-GLINT)%320; piece(glint,8,0xFFFF); piece(tail,8,tail<bar_fill?0xF800:0x4208);
+    glint=(glint+8)%320; return true;
+}
+int loading_screen(void){return loading;}
+void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0;}
+void load_start(const char *title){ /* at once: a grey box where the video will be */
+    char b[54],c[54]; load_end(); has_thumb=0; bar_fill=glint=0;
+    lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104); rect(0,TY+TH,320,3,0x4208);
+    plain(b,sizeof b,title,title+strlen(title)); line_of(c,53,b); text(1,8,1,c,C_WHITE);
+    loading=1; animating=add_repeating_timer_ms(-30,move,0,&anim);
+}
+void load_step(int to){ /* how far the loading is, in pixels */
+    bar_fill=to; for(int x=0;x<to;x+=8)piece(x,to-x<8?to-x:8,0xF800);
+}
+void load_thumb(const unsigned char *jpg,unsigned n){has_thumb=thumb_read(jpg,n)&&T->w==TW&&T->h_==TH; if(has_thumb)thumb_blur();}
+void load_sharp(void){
+    if(has_thumb)for(int y=0;y<TH;y++)lcd_blit(0,TY+y,TW,1,(const uint8_t*)&T->px[y*TW]);
+}
+#pragma GCC pop_options

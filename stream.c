@@ -42,9 +42,11 @@ static int queued_now; /* this song came from the queue, not from the list */
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
 static void loading_keys(void);
+static int pics,gridded; /* fetching a picture; showing the grid */
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list (or picoos) */
-    lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
+    load_end(); if(gridded)watchdog_hw->scratch[1]=0; lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
+    if(gridded)back_to_os(); /* the grid itself failed: going back to it would go round for ever */
     back_after_error();
 }
 static struct pbuf *pend; static unsigned poff; /* the part of a record that did not fit the ring yet */
@@ -103,7 +105,10 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
             if(hlen<4||memcmp(head+hlen-4,"\r\n\r\n",4))continue;
             head[hlen]=0; printf("%.*s\n",(int)strcspn(head,"\r"),head);
             if(hlen>12&&head[9]=='3'&&location()){redir=1; altcp_recved(c,p->tot_len); pbuf_free(p); return ERR_OK;}
-            if(hlen<12||memcmp(head+9,"20",2)||(got&&head[11]!='6'))end("server said no");
+            if(hlen<12||memcmp(head+9,"20",2)||(got&&head[11]!='6')){
+                if(!pics)end("server said no");
+                over=1; altcp_recved(c,p->tot_len); pbuf_free(p); return ERR_OK;
+            }
             unsigned len=header("Content-Length:"); if(!len)end("no length");
             total=got+len; body=1;
         }
@@ -389,6 +394,7 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
             char link[64]; track_step(ys.out,"",TRACK_FIRST,0,link,sizeof link);
             if(link[0])play(link);
         }
+        if(query[0]!=2){resolving=0; return;} /* videos: the grid, here */
         watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();
     }
     if(yres!=1)end(yres<0?"YouTube said no":"no answer from YouTube");
@@ -434,12 +440,100 @@ static void ask_words(int from_list){ /* typed while the Wi-Fi joins */
         int now=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA);
         if(changed||now!=link){link=now; box_draw(music,words,link==CYW43_LINK_UP);}
         int k=box_key(words,95-music,&changed);
-        if(k<0){if(from_list&&saved_rows())watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();}
+        if(k<0){if(from_list&&saved_rows())stream_grid(); if(from_list&&saved_rows())watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();}
         if(k>0&&*words)break;
         sleep_ms(1);
     }
     lcd_bar(0,1,0);
 }
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+/* The video grid. Pictures come over one connection to i.ytimg.com, kept open, one by one into the empty ring. */
+static int up;
+static err_t pic_up(void *a,struct altcp_pcb *c,err_t e){up=1; return ERR_OK;}
+static unsigned picture(const char *id,const char *name){ /* into ring[0..]; its size, 0 = not this time */
+    pics=1;
+    for(int i=0;i<2;i++){ /* the server may have closed the kept connection: once more on a new one */
+        absolute_time_t limit=make_timeout_time_ms(4000);
+        if(!pcb){
+            strcpy(host,"i.ytimg.com"); lookup(); up=0;
+            if(!(pcb=altcp_tls_new(cfg,IPADDR_TYPE_V4)))break;
+            mbedtls_ssl_set_hostname(altcp_tls_context(pcb),host);
+            altcp_recv(pcb,received); altcp_err(pcb,broken);
+            if(altcp_connect(pcb,&ip,443,pic_up)){drop(); break;}
+            while(!up&&pcb&&!time_reached(limit))cyw43_arch_poll();
+            if(!up){drop(); continue;}
+        }
+        rd=wr=acked=got=total=hlen=0; body=over=0;
+        char req[128]; int n=snprintf(req,sizeof req,"GET /vi/%.11s/%s.jpg HTTP/1.1\r\nHost: i.ytimg.com\r\n\r\n",id,name);
+        if(!altcp_write(pcb,req,n,TCP_WRITE_FLAG_COPY)&&!altcp_output(pcb))
+            while(pcb&&!over&&!(body&&got>=total)&&total<=RING&&!time_reached(limit))cyw43_arch_poll();
+        if(body&&got>=total&&total<=RING){if(pcb)altcp_recved(pcb,got); pics=0; return got;}
+        drop(); if(over)break;
+    }
+    pics=0; return 0;
+}
+static void search_page(void){ /* one page of the list, saved in flash */
+    drop(); strcpy(host,yth_host); path=yts_path_for(query); resolving=2; yres=0; lookup();
+    yts_start(searchrows,1800,qpage,query); resolve();
+}
+static int key(void){ /* one key; arrows come back as 'h' 'j' 'k' 'l', Esc as 27 */
+    int c=getchar_timeout_us(0); if(c!=27)return c;
+    int d=getchar_timeout_us(20000); if(d<0)return 27;
+    if(d!='['&&d!='O')return -1;
+    do d=getchar_timeout_us(2000); while(d>=0&&(d<0x40||d>0x7E));
+    return d=='A'?'k':d=='B'?'j':d=='C'?'l':d=='D'?'h':-1;
+}
+static void browse(void){ /* until a video is chosen: then url, host and path are ready to ask for it */
+    gridded=1;
+    for(;;){
+        const char *rows=saved_rows();
+        int n=rows?grid_draw(rows,qpage):0,sel=0,next=0,pick=-1,step=0;
+        if(!n){ if(!qpage)end("nothing found"); qpage--; status("NOTHING MORE"); search_page(); continue; }
+        stream_reconnects=0;
+        while(pick<0&&!step){
+            cyw43_arch_poll();
+            int c=key(),to=sel;
+            if(c=='q'||c==27||c==3)back_to_os();
+            else if(c=='/')stream_search();
+            else if(c=='n'&&n==9&&qpage<9)step=1;
+            else if(c=='p'&&qpage)step=-1;
+            else if(c>='1'&&c<'1'+n)pick=to=c-'1';
+            else if(c=='\r'||c=='\n')pick=sel;
+            else if(c=='h'&&sel)to=sel-1;
+            else if(c=='l'&&sel+1<n)to=sel+1;
+            else if(c=='k'&&sel>=3)to=sel-3;
+            else if(c=='j'&&sel+3<n)to=sel+3;
+            if(to!=sel){grid_mark(rows,sel,to,qpage); sel=to;}
+            if(c<0&&pick<0){ /* no key waiting: the next picture */
+                if(next<n){
+                    char link[64]; const char *id; unsigned len;
+                    if(grid_link(rows,next,link,sizeof link)&&(id=strstr(link,"v="))&&(len=picture(id+2,"default")))grid_pic(next,ring,len);
+                    next++;
+                }else if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)!=CYW43_LINK_UP){rejoin(); sleep_ms(1000);}
+                else sleep_ms(2);
+            }
+        }
+        if(step){qpage+=step; status("SEARCHING"); lcd_bar(0,1,0); notice("SEARCHING"); search_page(); continue;}
+        static char link[64];
+        if(!grid_link(rows,pick,link,sizeof link)||!strstr(link,"v="))continue;
+        const char *id=strstr(link,"v=")+2;
+        printf("\033]7777;snd;%s\007",link); /* the computer's sound */
+        memcpy(vid,id,11); memcpy(ask,id,11); strcpy(url,link); remember();
+        load_start(track_title); load_step(40);
+        unsigned len=picture(vid,"mqdefault"); if(len)load_thumb(ring,len);
+        load_step(120); drop();
+        rd=wr=acked=got=total=0; over=0;
+        strcpy(host,yth_host); path=ytp_path; resolving=1; yres=0; gridded=0; return;
+    }
+}
+void stream_grid(void){
+    const char *at=(const char*)IN_FLASH(RET_AT);
+    if(!saved_rows()||at[5]==2)return; /* a music list is picoos's */
+    char note[sizeof query+1]; int n=snprintf(note,sizeof note,"%c%.95s",at[4],at+5);
+    restart("GRD1",note,(unsigned)n);
+}
+#pragma GCC pop_options
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
     const unsigned char *net=IN_FLASH(NET_AT_OFF);
@@ -448,7 +542,9 @@ void stream_open(void){
     if(magic!=0x3154454e)end("no Wi-Fi saved by picoos");
     memcpy(ssid,net+12,32); memcpy(pass,net+12+33,64);
     int searching=!memcmp(IN_FLASH(URL_AT),"SRC1",4),asks=stream_asks(),from_list=0;
-    if(searching){ /* "SRC1", the page digit, the words */
+    int grid_only=!memcmp(IN_FLASH(URL_AT),"GRD1",4); /* back from a video: the list that is saved, no new search */
+    if(grid_only){qpage=saved[0]-'0'; snprintf(query,sizeof query,"%s",saved+1); url[0]=0; gridded=1;}
+    else if(searching){ /* "SRC1", the page digit, the words */
         if(strnlen(saved+1,sizeof query)>=sizeof query)end("no words");
         qpage=asks?0:saved[0]-'0'; from_list=saved[0]=='1'; strcpy(query,saved+1); url[0]=0;
     }else if(memcmp(IN_FLASH(URL_AT),"URL1",4)||strnlen(saved,sizeof url)>=sizeof url)end("no address");
@@ -481,12 +577,18 @@ void stream_open(void){
 
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)end("TLS setup");
-    lookup();
-    if(resolving==1&&is_music&&from_inside()){ song_version(); lookup(); }
-    if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query); keep_all(); resolve(); status("FINDING VIDEO"); lookup();}
+    int show=grid_only||(resolving==2&&query[0]!=2&&watchdog_hw->scratch[3]!=GO_ON_MAGIC);
+    if(!grid_only){
+        lookup();
+        if(resolving==1&&is_music&&from_inside()){ song_version(); lookup(); }
+        if(resolving==2){gridded=show; yts_start(searchrows,1800,qpage,query); keep_all(); resolve();} /* only a video search comes back */
+    }
+    if(show)browse();
+    if(resolving==1){lookup(); resolve(); if(loading_screen()){load_sharp(); load_step(240);} status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
     while(!body){stream_poll(); loading_keys();} /* the handshake needs the most memory: do it before the decoder */
+    if(loading_screen())load_step(320);
 }
 
 #include "mbedtls/platform_time.h"

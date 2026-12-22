@@ -17,4 +17,6 @@ void lcd_init(void); /* leaves the screen black and on */
 /* px: w*h RGB565 pixels, high byte first */
 void lcd_blit(int x, int y, int w, int h, const uint8_t *px);
 
+extern volatile int lcd_busy;
+
 #endif
