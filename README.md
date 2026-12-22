@@ -12,7 +12,7 @@ Terms of Service; use it at your own risk.
 
 ## Use
 
-`yt WORDS` plays videos, `music WORDS` plays songs (shown as their cover).
+`yt WORDS` plays videos, `music WORDS` plays songs (shown as their cover). After an album or playlist, its radio plays on.
 Keys: space pause, arrows jump, `n` next, `b` list, `/` new search, `q` quit.
 
 ## Hardware
