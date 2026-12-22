@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <malloc.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "hardware/flash.h"
@@ -52,6 +53,15 @@ static unsigned header(const char *name){ /* a number from the answer's headers,
     for(const char *p=head;(p=strchr(p,'\n'));) if(!strncasecmp(++p,name,n))return strtoul(p+n,NULL,10);
     return 0;
 }
+static volatile int redir; /* the server sent us to another address: the callback cannot wait for a name lookup, stream_poll does it */
+static int location(void){ /* copy the Location header into url; 0 if missing or too long */
+    for(const char *p=head;(p=strchr(p,'\n'));) if(!strncasecmp(++p,"Location:",9)){
+        p+=9; while(*p==' ')p++;
+        size_t n=strcspn(p,"\r\n"); if(n<9||n>=sizeof url||memcmp(p,"https://",8))return 0;
+        memcpy(url,p,n); url[n]=0; return 1;
+    }
+    return 0;
+}
 static void drain(void){
     if(!pend)return;
     unsigned room=RING-(wr-rd),n=pend->tot_len-poff,first;
@@ -83,6 +93,7 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
             head[hlen++]=s[i]; skipped++;
             if(hlen<4||memcmp(head+hlen-4,"\r\n\r\n",4))continue;
             head[hlen]=0; printf("%.*s\n",(int)strcspn(head,"\r"),head);
+            if(hlen>12&&head[9]=='3'&&location()){redir=1; altcp_recved(c,p->tot_len); pbuf_free(p); return ERR_OK;}
             if(hlen<12||memcmp(head+9,"20",2)||(got&&head[11]!='6'))end("server said no");
             unsigned len=header("Content-Length:"); if(!len)end("no length");
             total=got+len; body=1;
@@ -92,7 +103,7 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
     pbuf_free(p); __sev(); return ERR_OK;
 }
 static err_t connected(void *a,struct altcp_pcb *c,err_t e){
-    char *req=malloc(4096); if(!req)end("memory");
+    char *req=malloc(4096); if(!req){memfull++; return ERR_MEM;} /* lwip drops the connection; stream_poll tries again */
     int n=resolving==1?ytp_request(req,4096,vid):resolving==2?yts_request(req,4096,query):snprintf(req,4096,"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: pico\r\nRange: bytes=%u-\r\nConnection: close\r\n\r\n",path,host,got);
     int bad=n<=0||n>=4096||altcp_write(c,req,n,TCP_WRITE_FLAG_COPY)||altcp_output(c);
     free(req); if(bad)end("send");
@@ -107,8 +118,10 @@ static void start(void){ /* ask for everything from byte `got` on */
     altcp_recv(pcb,received); altcp_err(pcb,broken);
     if(altcp_connect(pcb,&ip,443,connected))end("connect");
 }
+static void split(void),lookup(void);
 void stream_poll(void){
     cyw43_arch_poll(); drain();
+    if(redir){redir=0; drop(); split(); lookup(); tries=0; start(); return;}
     int n=(int)(rd-acked); /* negative: still reading what an earlier connection brought */
     if(n>0){if(pcb)altcp_recved(pcb,n); acked+=n;}
     if(over)return;
@@ -120,7 +133,7 @@ void stream_poll(void){
     if(++tries>5)end("connection lost");
     int32_t rssi=0; cyw43_wifi_get_rssi(&cyw43_state,&rssi);
     stream_reconnects++; printf("connecting again at %u KB (ring %u, ring waits %u for %u ms, refused %u, pcb %d, signal %d dBm, link %d)\n",got/1024,wr-rd,spins,spun,memfull,pcb!=NULL,(int)rssi,cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA));
-    drop(); start();
+    printf("heap before %u",(unsigned)mallinfo().fordblks); drop(); printf(" after drop %u",(unsigned)mallinfo().fordblks); start(); printf(" after start %u\n",(unsigned)mallinfo().fordblks);
 }
 void stream_idle(void){heard=get_absolute_time(); tries=0;}
 void stream_seek(unsigned byte){
