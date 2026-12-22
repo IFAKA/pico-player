@@ -57,11 +57,11 @@ int main(int argc,char **argv){
     { /* search: rows for page 0 and page 1 from a small answer, then the real one */
         static char rows[4096]; search=rows;
         const char *s1="{\"contents\":[{\"compactVideoRenderer\":{\"videoId\":\"AAAAAAAAAAA\",\"title\":{\"runs\":[{\"text\":\"One \\ud83d\\udcda two\"},{\"text\":\" three\"}]},"
-            "\"lengthText\":{\"runs\":[{\"text\":\"3:21\"}],\"accessibility\":{\"label\":\"3 minutes\"}},\"viewCountText\":{\"runs\":[{\"text\":\"12,899\"}]}}},"
+            "\"lengthText\":{\"runs\":[{\"text\":\"3:21\"}],\"accessibility\":{\"label\":\"3 minutes\"}},\"viewCountText\":{\"runs\":[{\"text\":\"12,899\"}]},\"shortBylineText\":{\"runs\":[{\"text\":\"Chan\"}]}}},"
             "{\"compactVideoRenderer\":{\"videoId\":\"LIVELIVELIV\",\"title\":{\"runs\":[{\"text\":\"live\"}]},\"viewCountText\":{\"runs\":[{\"text\":\"5 watching\"}]}}},"
             "{\"compactVideoRenderer\":{\"title\":{\"runs\":[{\"text\":\"Q \\\"x\\\"\"}]},\"lengthText\":{\"runs\":[{\"text\":\"1:02:03\"}]},\"videoId\":\"B-_BBBBBBBB\"}}]}";
         page=0; int r=run(ok,s1,1,3); yts_finish();
-        if(r!=-1||strcmp(rows,"    3:21 One two three\thttps://www.youtube.com/watch?v=AAAAAAAAAAA\n 1:02:03 Q \"x\"\thttps://www.youtube.com/watch?v=B-_BBBBBBBB\n")){printf("FAIL search small: %d\n%s",r,rows); fails++;}
+        if(r!=-1||strcmp(rows,"    3:21 One two three\x1f" "Chan\thttps://www.youtube.com/watch?v=AAAAAAAAAAA\n 1:02:03 Q \"x\"\x1f\thttps://www.youtube.com/watch?v=B-_BBBBBBBB\n")){printf("FAIL search small: %d\n%s",r,rows); fails++;}
         else printf("ok   search: titles joined, emoji dropped, live skipped, keys in any order\n");
         page=1; r=run(ok,s1,1,4); yts_finish(); if(rows[0]){printf("FAIL search page 1 must be empty: %s",rows); fails++;} else printf("ok   search page 1 of a short answer is empty\n");
         if(argc>2){

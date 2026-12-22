@@ -1,11 +1,11 @@
 /* A YouTube search without a computer: POST /search, 60 KB of JSON, of which each result's id, title and length are kept
- * as the lines `LENGTH title TAB https://www.youtube.com/watch?v=ID` that the list on screen uses (picoos counts the newlines). Live streams (no
+ * as the lines `LENGTH title \x1f channel TAB https://www.youtube.com/watch?v=ID` that the list on screen uses (picoos counts the newlines). Live streams (no
  * length) are left out: the player cannot play them yet. Needs ythttp.h and ytjson.h first. Reading stops when the page is full. */
 #define YTS_ROWS 8
 static const char yts_path[]="/youtubei/v1/search?prettyPrint=false";
 static struct {
-    unsigned char pend,cap,arm,want,page,lines,done; /* pend: 1 id, 2 text comes next; cap: 1 id, 2 title, 3 length; want: 2 title, 3 length */
-    unsigned rdepth,seen,idl,tl,ll,outn,outcap; char id[12],title[44],length[12]; char *out;
+    unsigned char pend,cap,arm,want,page,lines,done; /* pend: 1 id, 2 text comes next; cap: 1 id, 2 title, 3 length, 4 channel; want: 2 title, 3 length, 4 channel */
+    unsigned rdepth,seen,idl,tl,ll,cl,outn,outcap; char id[12],title[44],length[12],channel[28]; char *out;
 } ys;
 /* `query` words; page 0..: the rows 8*page+1 .. 8*page+8 */
 static void yts_start(char *out,unsigned cap,int page){
@@ -28,7 +28,7 @@ static void yts_emit(void){ /* the result that just ended */
         unsigned i=ys.seen++;
         if(i>=(unsigned)ys.page*YTS_ROWS&&ys.lines<YTS_ROWS){
             while(ys.tl&&ys.title[ys.tl-1]==' ')ys.tl--;
-            int w=snprintf(ys.out+ys.outn,ys.outcap-ys.outn,"%8s %.*s\thttps://www.youtube.com/watch?v=%s\n",ys.length,(int)ys.tl,ys.title,ys.id);
+            int w=snprintf(ys.out+ys.outn,ys.outcap-ys.outn,"%8s %.*s\x1f%.*s\thttps://www.youtube.com/watch?v=%s\n",ys.length,(int)ys.tl,ys.title,(int)ys.cl,ys.channel,ys.id);
             if(w>0&&ys.outn+(unsigned)w+2<ys.outcap){ys.outn+=(unsigned)w; ys.lines++;}
             if(ys.lines==YTS_ROWS)ys.done=1;
         }
@@ -42,6 +42,7 @@ static void yts_key(const char *k,unsigned len){
         if(len==7&&!memcmp(k,"videoId",7))ys.pend=1;
         else if(len==5&&!memcmp(k,"title",5)){ys.want=2; ys.tl=0;}
         else if(len==10&&!memcmp(k,"lengthText",10)){ys.want=3; ys.ll=0;}
+        else if(len==15&&!memcmp(k,"shortBylineText",15)){ys.want=4; ys.cl=0;}
     }else if(len==4&&!memcmp(k,"text",4)&&ys.want)ys.pend=2;
 }
 static void yts_sbegin(void){ ys.cap=ys.pend==1?1:ys.pend==2?ys.want:0; if(ys.cap==1)ys.idl=0; ys.pend=0; }
@@ -51,16 +52,17 @@ static void yts_chr(unsigned c){
     case 1: if(ys.idl<11&&(((c|32)>='a'&&(c|32)<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'))ys.id[ys.idl++]=(char)c; ys.id[ys.idl]=0; break;
     case 2: if(c>=32&&c<127&&ys.tl<40&&!(c==' '&&(!ys.tl||ys.title[ys.tl-1]==' ')))ys.title[ys.tl++]=(char)c; break; /* the screen has no emoji */
     case 3: if(ys.ll<10&&((c>='0'&&c<='9')||c==':'))ys.length[ys.ll++]=(char)c; ys.length[ys.ll]=0; break;
+    case 4: if(c>=32&&c<127&&ys.cl<24)ys.channel[ys.cl++]=(char)c; break;
     }
 }
 static void yts_num(unsigned char d,int first){ (void)d; (void)first; ys.pend=0; }
 static void yts_numend(void){}
 static int yts_punct(unsigned char c){
     ys.pend=0;
-    if(c=='{'){ if(ys.arm){ys.arm=0; ys.rdepth=yj.depth+1; ys.idl=ys.tl=ys.ll=0; ys.want=0; ys.length[0]=0;} }
+    if(c=='{'){ if(ys.arm){ys.arm=0; ys.rdepth=yj.depth+1; ys.idl=ys.tl=ys.ll=ys.cl=0; ys.want=0; ys.length[0]=0;} }
     else if(c=='}'&&ys.rdepth){
         if(yj.depth+1==ys.rdepth){ys.rdepth=0; yts_emit(); return ys.done;}
-        if(yj.depth==ys.rdepth)ys.want=0; /* the title or length object is over */
+        if(yj.depth==ys.rdepth)ys.want=0; /* the title, length or channel object is over */
     }
     return 0;
 }
