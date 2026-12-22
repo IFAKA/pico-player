@@ -259,26 +259,40 @@ static void play_queued(void){ /* the first waiting row, if there is one */
     restore_interrupts(irq);
     restart("URL1",link,strlen(link));
 }
+/* the whole album or playlist, if the saved page is one of its pages */
+static const char *whole_rows(void){
+    const char *all=(const char*)IN_FLASH(ALL_AT),*ret=(const char*)IN_FLASH(RET_AT);
+    return saved_rows()&&!memcmp(all,"ALL1",4)&&!strncmp(all+4,ret+5,FLASH_PAGE_SIZE-5)&&memchr(all+FLASH_PAGE_SIZE,0,ALL_SIZE-FLASH_PAGE_SIZE)?all+FLASH_PAGE_SIZE:NULL;
+}
+static const char *list_rows(void){ /* what next and previous walk: the whole one when this song is on it */
+    const char *all=whole_rows(); char link[64];
+    return all&&track_step(all,vid,TRACK_NEXT,0,link,sizeof link)?all:saved_rows();
+}
+#define SEED (MODES&4?MODES>>8|1:0) /* 0: not shuffled */
 static void step(int how){
-    const char *rows=saved_rows(); if(!rows)return;
-    char link[64]; track_step(rows,vid,how,time_us_32()>>3,link,sizeof link);
+    const char *rows=list_rows(); if(!rows)return;
+    char link[64]; track_step(rows,vid,how,SEED,link,sizeof link);
     if(link[0])play(link);
 }
 void stream_next(void){
     if(!is_music){ if(track_next[0])play(track_next); return; }
     play_queued();
-    if(MODES&4)step(TRACK_SHUFFLE);
+    if(MODES&4){step(TRACK_NEXT); step(TRACK_FIRST);} /* shuffled: round again until told to stop */
     if(track_next[0])play(track_next);
     if((MODES&3)==2)step(TRACK_FIRST);
+    if(list_rows()!=saved_rows())return; /* that was the whole of it */
     /* the page is over: the next one, if the list goes on */
     const char *rows=saved_rows(),*at=(const char*)IN_FLASH(RET_AT);
-    char last[64]; if(!rows||at[4]>='9')return;
-    track_step(rows,vid,TRACK_PREV,0,last,sizeof last); if(!last[0])return; /* not the list this song is on */
+    char any[64]; if(!rows||at[4]>='9'||!track_step(rows,vid,TRACK_NEXT,0,any,sizeof any))return; /* not the list this song is on */
     char note[100]; int n=snprintf(note,sizeof note,"%c%s",at[4]+1,at+5);
     if(n<=0||n>=(int)sizeof note)return;
     watchdog_hw->scratch[3]=GO_ON_MAGIC; restart("SRC1",note,(unsigned)n);
 }
-void stream_prev(void){ if(is_music)step(TRACK_PREV); }
+void stream_prev(void){
+    if(!is_music)return;
+    step(TRACK_PREV);
+    if(MODES&4||(MODES&3)==2)step(TRACK_LAST);
+}
 void stream_ended(void){
     if(!is_music)return;
     if((MODES&3)==1){ char link[64]; snprintf(link,sizeof link,"https://music.youtube.com/watch?v=%s",vid); play(link); }
@@ -286,10 +300,10 @@ void stream_ended(void){
 }
 const char *stream_mode(int key){
     unsigned m=MODES;
-    if(key=='r')m=(m&~3u)|((m&3)+1)%3; else m^=4;
+    if(key=='r')m=(m&~3u)|((m&3)+1)%3; else m=((m^4)&7)|time_us_32()<<8; /* a new order each time it is turned on */
     MODES=m;
     if(key=='s')return m&4?"SHUFFLE ON":"SHUFFLE OFF";
-    return (m&3)==1?"REPEAT SONG":(m&3)==2?"REPEAT PAGE":"REPEAT OFF";
+    return (m&3)==1?"REPEAT SONG":(m&3)==2?"REPEAT ALL":"REPEAT OFF";
 }
 void stream_about(int key){
     if(!is_music)return;
@@ -300,11 +314,24 @@ void stream_about(int key){
     printf("\033]7777;p\007"); sleep_ms(50);
     restart("SRC1",note,(unsigned)n);
 }
+static void keep_all(void){ /* inside an album or playlist: all its songs, in the part of the ring the list does not use */
+    _Static_assert(8192+ALL_SIZE-FLASH_PAGE_SIZE<=RING,"ring");
+    if(ys.mode==YM_INSIDE){ ys.all=(char*)ring+8192; ys.allcap=ALL_SIZE-2*FLASH_PAGE_SIZE; ys.all[0]=0; }
+}
 static int again(void){ /* the song's album or artist was found: now ask what is inside, with the same name and way back */
     if(resolving!=2||!ys.found)return 0;
     ys.id[ys.idl]=0; char rest[sizeof query]; const char *r=query+2+strcspn(query+2,"\x1f\x1e"); strcpy(rest,r);
     if(snprintf(query,sizeof query,"\x02\x06%s%s",ys.id,rest)>=96)query[2+ys.idl]=0;
-    path=yts_path_for(query); yres=0; yts_start(searchrows,1200,0,query); return 1;
+    path=yts_path_for(query); yres=0; yts_start(searchrows,1200,0,query); keep_all(); return 1;
+}
+static void save_all(void){
+    static unsigned char head[FLASH_PAGE_SIZE]; memset(head,0,sizeof head); memcpy(head,"ALL1",4); strncpy((char*)head+4,query,sizeof head-5);
+    unsigned n=(ys.alln/FLASH_PAGE_SIZE+1)*FLASH_PAGE_SIZE; memset(ys.all+ys.alln,0,n-ys.alln);
+    uint32_t irq=save_and_disable_interrupts();
+    flash_range_erase(ALL_AT,ALL_SIZE);
+    flash_range_program(ALL_AT,head,sizeof head);
+    flash_range_program(ALL_AT+FLASH_PAGE_SIZE,(const unsigned char*)ys.all,n);
+    restore_interrupts(irq);
 }
 static void resolve(void){ /* ask /player for the url of the video (it replaces url, then host and path point into it), or /search for a page of the list */
     status(resolving==1?"ASKING YOUTUBE":"SEARCHING"); if(resolving==1)ytp_reset(); start();
@@ -319,7 +346,7 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
     }while(again()&&(start(),1));
     if(resolving==2){ /* the page full, or the answer over: whatever rows came are the page. None: an empty list says "nothing more" */
         if(yres<0&&!ys.lines&&!qpage)end("nothing found");
-        yts_finish(); save_list();
+        yts_finish(); save_list(); if(ys.all)save_all();
         if(watchdog_hw->scratch[3]==GO_ON_MAGIC){
             watchdog_hw->scratch[3]=0;
             char link[64]; track_step(ys.out,"",TRACK_FIRST,0,link,sizeof link);
@@ -334,6 +361,9 @@ static void remember(void){ /* this video's words and the next one's link, from 
     const char *at=(const char*)IN_FLASH(RET_AT),*rows=at+FLASH_PAGE_SIZE; char len[12];
     if(!memcmp(at,"RET2",4)&&memchr(rows,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE))
         track_find(rows,vid,track_title,sizeof track_title,track_by,sizeof track_by,len,sizeof len,track_next,sizeof track_next);
+    const char *all=whole_rows(); char any[64];
+    if(all&&track_step(all,vid,TRACK_NEXT,0,any,sizeof any))
+        track_find(all,vid,track_title,sizeof track_title,track_by,sizeof track_by,len,sizeof len,track_next,sizeof track_next);
     const char *q=(const char*)IN_FLASH(QUE_AT),*end=!memcmp(q,"QUE1",4)?memchr(q+4,'\n',FLASH_PAGE_SIZE-4):NULL;
     if(!track_title[0]&&end&&end-q>15&&!memcmp(end-11,vid,11)){
         static char row[200]; unsigned n=(unsigned)(end+1-(q+4)); if(n>=sizeof row)return;
@@ -380,7 +410,7 @@ void stream_open(void){
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)end("TLS setup");
     lookup();
-    if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query); resolve(); status("FINDING VIDEO"); lookup();}
+    if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query); keep_all(); resolve(); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
     while(!body){stream_poll(); check_quit();} /* the handshake needs the most memory: do it before the decoder */

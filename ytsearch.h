@@ -20,6 +20,7 @@ static struct {
     unsigned char mode,artist,card,nav,browse,found,head; unsigned hdepth,hl; char by[28];
     unsigned char pend,cap,arm,want,page,lines,done; /* pend: 1 id, 2 text, 3 browse id comes next; cap: 1 id, 2 title, 3 length, 4 channel, 5 the page's artist, 6 browse id; want: 2 title, 3 length, 4 channel, 5 artist */
     unsigned rdepth,seen,idl,tl,ll,cl,outn,outcap; char id[48],title[44],length[12],channel[28]; char *out;
+    char *all; unsigned alln,allcap; /* set after yts_start: every song of the answer too, not only the page's */
 } ys;
 /* `query` words; page 0..: the rows 8*page+1 .. 8*page+8 */
 static void yts_start(char *out,unsigned cap,int page,const char *query){
@@ -52,14 +53,18 @@ static void yts_emit(void){ /* the result that just ended */
     int box=ys.browse&&ys.tl&&(!memcmp(ys.id,"MPRE",4)||(!ys.card&&(!memcmp(ys.id,"UC",2)||!memcmp(ys.id,"VL",2))));
     if(!song&&!box)return;
     unsigned i=ys.seen++;
-    if(i<(unsigned)ys.page*YTS_ROWS||ys.lines>=YTS_ROWS)return;
+    int shown=i>=(unsigned)ys.page*YTS_ROWS&&ys.lines<YTS_ROWS;
+    if(!shown&&!(ys.all&&song))return;
     while(ys.tl&&ys.title[ys.tl-1]==' ')ys.tl--;
     while(ys.cl&&ys.channel[ys.cl-1]==' ')ys.cl--;
     if(!ys.cl&&ys.hl){ memcpy(ys.channel,ys.by,ys.hl); ys.cl=ys.hl; } /* an album's rows do not name the artist: its top does */
-    int w=snprintf(ys.out+ys.outn,ys.outcap-ys.outn,"%8s %.*s\x1f%.*s\t%s%s%s\n",box||!ys.ll?"-":ys.length, /* "-": no length */(int)ys.tl,ys.title,(int)ys.cl,ys.channel,
+    char row[200];
+    int w=snprintf(row,sizeof row,"%8s %.*s\x1f%.*s\t%s%s%s\n",box||!ys.ll?"-":ys.length, /* "-": no length */(int)ys.tl,ys.title,(int)ys.cl,ys.channel,
         box?"b:":ys.music?"https://music":"https://www",box?"":".youtube.com/watch?v=",ys.id);
-    if(w>0&&ys.outn+(unsigned)w+2<ys.outcap){ys.outn+=(unsigned)w; ys.lines++;}
-    if(ys.lines==YTS_ROWS)ys.done=1;
+    if(w<=0||w>=(int)sizeof row)return;
+    if(ys.all&&song&&ys.alln+(unsigned)w<ys.allcap){ memcpy(ys.all+ys.alln,row,(unsigned)w+1); ys.alln+=(unsigned)w; }
+    if(shown&&ys.outn+(unsigned)w+2<ys.outcap){ memcpy(ys.out+ys.outn,row,(unsigned)w+1); ys.outn+=(unsigned)w; ys.lines++; }
+    if(ys.lines==YTS_ROWS&&!ys.all)ys.done=1;
 }
 static void yts_key(const char *k,unsigned len){
     ys.pend=0;

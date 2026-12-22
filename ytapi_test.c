@@ -8,6 +8,7 @@
 #include "ytsearch.h"
 #include "tracks.h"
 static const char *query="words";
+static int keep; static char all[11776];
 static int fails;
 static char *search; static int page; /* set: run the search parser, writing its rows there */
 /* wrap json in an HTTP head (chunked or not), cut into random chunks, feed in random pieces; returns ytp_feed's last answer */
@@ -18,7 +19,7 @@ static int run(const char *head,const char *json,int chunked,unsigned seed){
         for(size_t i=0;i<n;){ size_t k=1+rand()%(n-i<1500?n-i:1500); w+=(size_t)snprintf((char*)buf+w,cap-w,"%zx\r\n",k); memcpy(buf+w,json+i,k); w+=k; memcpy(buf+w,"\r\n",2); w+=2; i+=k; }
         memcpy(buf+w,"0\r\n\r\n",5); w+=5;
     }else{ memcpy(buf+w,json,n); w+=n; }
-    if(search)yts_start(search,4096,page,query); else ytp_reset();
+    if(search){yts_start(search,4096,page,query); if(keep){ys.all=all; ys.allcap=sizeof all; all[0]=0;}} else ytp_reset();
     int r=0;
     for(size_t i=0;i<w&&r==0;){ size_t k=1+rand()%97; if(k>w-i)k=w-i; r=search?yts_feed(buf+i,(unsigned)k):ytp_feed(buf+i,(unsigned)k); i+=k; }
     free(buf); return r;
@@ -80,17 +81,32 @@ int main(int argc,char **argv){
         for(int i=3;i+1<argc;i+=2){ /* pairs: a query and the real answer to it */
             FILE *f=fopen(argv[i+1],"rb"); if(!f){perror(argv[i+1]); return 2;}
             fseek(f,0,SEEK_END); long sz=ftell(f); rewind(f); char *json=malloc(sz+1); if(fread(json,1,sz,f)!=(size_t)sz)return 2; json[sz]=0; fclose(f);
-            query=argv[i]; page=0; r=run(ok,json,1,9); int n=yts_finish();
+            query=argv[i]; page=0; keep=argv[i][1]==6; r=run(ok,json,1,9); int n=yts_finish();
+            if(keep){int c=0; for(char *q=all;(q=strchr(q,10));q++)c++; printf("whole list: %d songs, %u bytes\n",c,ys.alln); keep=0;}
             printf("== %s: %d, %d rows, found %d %.*s\n%s",argv[i+1],r,n,ys.found,(int)ys.idl,ys.id,n?rows:""); if(!n&&!ys.found)fails++;
             query="words"; free(json);
         }
         {
             const char *l="    1:00 a\thttps://music.youtube.com/watch?v=AAAAAAAAAAA\n       - alb\tb:MPREb_1234567890\n    1:00 c\thttps://music.youtube.com/watch?v=CCCCCCCCCCC\n\x01" "1";
-            char a[64],b[64],c[64],d[64]; int bad=0;
+            char a[64],b[64],c[64]; int bad=0;
             track_step(l,"AAAAAAAAAAA",TRACK_NEXT,0,a,64); track_step(l,"CCCCCCCCCCC",TRACK_PREV,0,b,64);
             track_step(l,"CCCCCCCCCCC",TRACK_NEXT,0,c,64); bad|=c[0]!=0;
-            for(unsigned s=0;s<9;s++){ track_step(l,"AAAAAAAAAAA",TRACK_SHUFFLE,s,d,64); bad|=!strstr(d,"CCCCCCCCCCC"); }
-            if(bad||!strstr(a,"CCCCCCCCCCC")||!strstr(b,"AAAAAAAAAAA")){printf("FAIL steps %s|%s|%s\n",a,b,c); fails++;} else printf("ok   next, previous, shuffle pass over albums\n");
+            if(bad||!strstr(a,"CCCCCCCCCCC")||!strstr(b,"AAAAAAAAAAA")){printf("FAIL steps %s|%s|%s\n",a,b,c); fails++;} else printf("ok   next and previous pass over albums\n");
+            static char many[4000]; unsigned n=0;
+            for(int i=0;i<40;i++)n+=(unsigned)snprintf(many+n,sizeof many-n,"    1:00 s\thttps://music.youtube.com/watch?v=SONG%07d\n",i);
+            for(unsigned seed=1;seed<50;seed+=7){ /* shuffled: all 40 once, and previous goes back */
+                char at[64],next[64],prev[64]; int seen[40]={0},ok=1;
+                track_step(many,"-----------",TRACK_FIRST,seed,at,64);
+                for(int i=0;i<40&&at[0];i++){
+                    int k=atoi(at+strlen(at)-7); ok&=!seen[k]++;
+                    track_step(many,at+strlen(at)-11,TRACK_NEXT,seed,next,64);
+                    if(next[0]){ track_step(many,next+strlen(next)-11,TRACK_PREV,seed,prev,64); ok&=!strcmp(prev,at); }
+                    else ok&=i==39;
+                    strcpy(at,next);
+                }
+                if(!ok){printf("FAIL shuffle seed %u\n",seed); fails++; break;}
+            }
+            printf("ok   shuffle checked\n");
         }
         if(argc==3){
             FILE *f=fopen(argv[2],"rb"); if(!f){perror(argv[2]); return 2;}

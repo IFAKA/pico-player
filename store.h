@@ -2,6 +2,8 @@
 #define URL_AT 0x301000u     /* "URL1" + address: fetch this on the next start (written by picoos) */
 #define RET_AT 0x302000u     /* "RET2", page digit, search words: the list the player returns to (written by picoos) */
 #define QUE_AT 0x303000u     /* the queue: page 0 "QUE1", the queued song now playing (a row), where the list goes on after it; then the waiting rows */
+#define ALL_AT 0x304000u     /* every song of the album or playlist last opened: page 0 "ALL1" and its search words, then rows */
+#define ALL_SIZE 0x3000u
 #define RET_MAGIC 0x79743d33u /* in watchdog scratch 1: picoos shows that list again */
 #define NET_AT_OFF 0x300000u /* written by picoos */
 #define PLAYER_AT 0x310000u   /* this player; picoos jumps to it */

@@ -3,23 +3,32 @@
 static void track_copy(char *d,unsigned cap,const char *s,const char *e){
     unsigned n=(unsigned)(e-s); if(n>=cap)n=cap-1; memcpy(d,s,n); d[n]=0;
 }
-/* The song to play after (or before) video `id` on the saved page: rows of albums ("b:") are passed over. */
-enum {TRACK_NEXT,TRACK_PREV,TRACK_FIRST,TRACK_SHUFFLE};
-static void track_step(const char *rows,const char *id,int how,unsigned seed,char *out,unsigned on){
-    const char *link[8],*end_of[8]; int n=0,at=-1; out[0]=0;
-    for(const char *p=rows,*end;*p&&*p!=1&&(end=strchr(p,'\n'))&&n<8;p=end+1){
-        const char *tab=memchr(p,'\t',(size_t)(end-p));
-        if(!tab||end-tab<12||memcmp(tab+1,"https://",8))continue;
-        if(!memcmp(end-11,id,11))at=n;
-        link[n]=tab+1; end_of[n]=end; n++;
+/* The song to play after (or before) video `id` in a list of rows (the page, or a whole album): rows of albums ("b:")
+ * are passed over. A seed other than 0 shuffles: every song once, in an order of its own, then round again. */
+enum {TRACK_NEXT,TRACK_PREV,TRACK_FIRST,TRACK_LAST};
+static const char *track_row(const char **p,const char **end_of){ /* the next song row: its link */
+    for(const char *end;**p&&**p!=1&&(end=strchr(*p,'\n'));){
+        const char *row=*p,*tab=memchr(row,'\t',(size_t)(end-row)); *p=end+1;
+        if(tab&&end-tab>=12&&!memcmp(tab+1,"https://",8)){ *end_of=end; return tab+1; }
     }
-    int to=-1;
-    if(how==TRACK_FIRST)to=n?0:-1;
-    else if(at<0)return;
-    else if(how==TRACK_NEXT)to=at+1<n?at+1:-1;
-    else if(how==TRACK_PREV)to=at-1;
-    else if(n>1)to=(at+1+(int)(seed%(unsigned)(n-1)))%n; /* any but this one */
-    if(to>=0)track_copy(out,on,link[to],end_of[to]);
+    return NULL;
+}
+static unsigned track_order(unsigned i,unsigned seed){ /* where song i comes: its own number when not shuffled */
+    if(!seed)return i;
+    unsigned x=i^seed; x=(x^(x>>16))*0x45d9f3bu; x=(x^(x>>16))*0x45d9f3bu; return x^(x>>16); /* no two alike */
+}
+static int track_step(const char *rows,const char *id,int how,unsigned seed,char *out,unsigned on){ /* 0: `id` is not in the list */
+    const char *p=rows,*end,*link; unsigned i=0,here=0; int found=0; out[0]=0;
+    for(;(link=track_row(&p,&end));i++) if(!memcmp(end-11,id,11)){here=track_order(i,seed); found=1; break;}
+    if(!found&&(how==TRACK_NEXT||how==TRACK_PREV))return 0;
+    int back=how==TRACK_PREV||how==TRACK_LAST,any=how==TRACK_FIRST||how==TRACK_LAST;
+    const char *best=NULL,*best_end=NULL; unsigned at=0;
+    for(p=rows,i=0;(link=track_row(&p,&end));i++){
+        unsigned o=track_order(i,seed);
+        if((any||(back?o<here:o>here))&&(!best||(back?o>at:o<at))){best=link; best_end=end; at=o;}
+    }
+    if(best)track_copy(out,on,best,best_end);
+    return 1;
 }
 static void track_find(const char *rows,const char *id,char *title,unsigned tn,char *by,unsigned bn,char *len,unsigned ln,char *next,unsigned nn){
     int found=0; title[0]=by[0]=len[0]=next[0]=0;
