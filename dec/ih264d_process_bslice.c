@@ -586,7 +586,7 @@ WORD32 ih264d_decode_temporal_direct(dec_struct_t * ps_dec,
                                      UWORD32 u4_mb_num)
 {
     struct pic_buffer_t *ps_pic_buff0, *ps_pic_buff1, *ps_col_pic;
-    mv_pred_t *ps_mv, s_temp_mv_pred;
+    mv_pred_t *ps_mv, s_temp_mv_pred, s_col;
     UWORD32 u4_sub_mb_num;
     UWORD8 u1_mbaff = ps_dec->ps_cur_slice->u1_mbaff_frame_flag;
     WORD16 i2_mv_x0, i2_mv_y0, i2_mv_x1, i2_mv_y1;
@@ -617,7 +617,20 @@ WORD32 ih264d_decode_temporal_direct(dec_struct_t * ps_dec,
         UWORD8 u1_colz;
         partition_size = s_mvdirect.i1_partitionsize[i];
         u4_sub_mb_num = s_mvdirect.i1_submb_num[i];
-        ps_mv = ps_col_pic->ps_mv + s_mvdirect.i4_mv_indices[i];
+        {
+            WORD32 ix = s_mvdirect.i4_mv_indices[i];
+            UWORD8 k = ps_dec->u1_col_save_last;
+            struct col_mv_t *c;
+            if(ps_dec->pu1_col_save_pic[k] != ps_col_pic->pu1_buf1) k ^= 1;
+            c = ps_dec->ps_col_save[k] + (ix >> 4) * 4 + ((ix & 8) >> 2) + ((ix & 2) >> 1);
+            s_col.i2_mv[0] = c->i2_mv[0];
+            s_col.i2_mv[1] = c->i2_mv[1];
+            s_col.i1_ref_frame[0] = -c->u1_intra;
+            s_col.i1_ref_frame[1] = -1;
+            s_col.u1_col_ref_pic_idx = c->u1_id;
+            s_col.u1_pic_type = 0;
+            ps_mv = &s_col;
+        }
 
         /* This should be removed to catch unitialized memory read */
         u1_ref_idx0 = 0;

@@ -38,15 +38,26 @@ void lcd_io_cmd(uint8_t cmd,const uint8_t *d,size_t n){
     gpio_put(CS,1);
 }
 
-/* one decoded frame handed from core 1 to core 0; it stays in the decoder's own picture buffer */
-static const uint8_t *volatile fy,*volatile fuv; static volatile int fys,fuvs,fw,fh,full; static volatile unsigned fdue,due;
-static volatile unsigned tdec[2],ndec[2],wdec[2]; static unsigned held; static int isb;
-int app_frame(const UWORD8 *y,const UWORD8 *uv,int ys,int uvs,int w,int h){
-    if(isb)return 1;
-    uint32_t h0=time_us_32();
-    while(full)__wfe(); held+=time_us_32()-h0; /* the screen has not finished the previous one */
-    fy=y;fuv=uv;fys=ys;fuvs=uvs;fw=w;fh=h;fdue=due; __dmb(); full=1; __sev();
-    return 1;
+/* Decoded pictures wait here for the screen, in the order shown, inside the decoder's own picture buffers (no copies). */
+typedef struct{const uint8_t *y,*uv; int ys,uvs,w,h; unsigned due;} pic_t;
+static pic_t q[4]; static volatile unsigned qr,qw; /* core 0 reads, core 1 writes */
+static volatile int srow; /* rows of q[qr] the screen has taken */
+static const uint8_t *fy,*fuv; static int fys,fuvs,fw,fh; static unsigned fdue; /* the one on the screen */
+static uint32_t guard_us; /* waited for the screen */
+static void push(const pic_t *p){
+    uint32_t a=time_us_32(); while(qw-qr==4&&!want)__wfe(); guard_us+=time_us_32()-a;
+    if(want)return;
+    q[qw&3]=*p; __dmb(); qw++; __sev();
+}
+/* The decoder is about to write macroblock row `row` of the picture at `base`. If that memory still has a picture to
+   show, it stays behind the screen: this saves a fifth picture buffer (55 KB) and nothing tears. */
+void app_row(const uint8_t *base,int row){
+    uint32_t a=time_us_32();
+    for(unsigned i=qr;i!=qw&&!want;){
+        if((unsigned)(q[i&3].y-base)>=16||(i==qr&&srow>=(row+1)*16)){i++; continue;}
+        __wfe(); if((int)(qr-i)>0)i=qr;
+    }
+    guard_us+=time_us_32()-a;
 }
 /* The decoder's pictures (up to four 256x144) are one 216 KB block. It is set aside here, because by the time
    the decoder asks, Wi-Fi and TLS have left the free memory in pieces. */
@@ -65,20 +76,35 @@ static int get(void *p,unsigned n){fpos+=n; return stream_get(p,n);}
 static int put(const void *p,unsigned n);
 static void keep(void);
 #include "demux.h"
-/* One NAL unit is held until the next picture starts: only then is it known how many B pictures show before it. */
-#define NAL_MAX 11264 /* the biggest seen at 144p is 16350 */
-static unsigned char nal[NAL_MAX+8] __attribute__((aligned(4))); /* the decoder works in it, and needs 8 more */ static unsigned len,seen,after; static int fresh,left_out; static iv_obj_t *dec;
+static unsigned seen; /* pictures so far, in the order shown */ static volatile int lag; /* us the last picture was shown after its time */
+static int isb; static pic_t held; /* a B picture (nothing is built from it) shows at once; the others after the B's that follow them */
+int app_frame(const UWORD8 *y,const UWORD8 *uv,int ys,int uvs,int w,int h){
+    pic_t p={y,uv,ys,uvs,w,h,0};
+    if(isb){p.due=seen++; push(&p);} else held=p;
+    return 1;
+}
+static void show_held(void){if(held.y){held.due=seen++; push(&held); held.y=0;}}
+#ifdef BENCH
+static volatile unsigned tdec[2],ndec[2],wdec[2];
+#endif
+#define NAL_MAX 18432 /* the biggest seen at 144p is 16350 */
+static unsigned char nal[NAL_MAX+8] __attribute__((aligned(4))); /* the decoder works in it, and needs 8 more */ static unsigned len,skipped; static int fresh,left_out; static iv_obj_t *dec;
 static void emit(void){
     if(!len)return;
-    int type=nal[4]&31; isb=type==1&&!(nal[4]&0x60); uint32_t from=time_us_32(); held=0;
-    if(type==1||type==5){due=seen+after; seen+=1+after; after=0;}
+    int type=nal[4]&31; isb=type==1&&!(nal[4]&0x60);
+    if((type==1||type==5)&&!isb)show_held();
+#ifdef BENCH
+    uint32_t from=time_us_32(); guard_us=0;
+#endif
     ivd_video_decode_ip_t di={0}; ivd_video_decode_op_t dp={0};
     di.u4_size=sizeof di; dp.u4_size=sizeof dp; di.e_cmd=IVD_CMD_VIDEO_DECODE; di.pv_stream_buffer=nal; di.u4_num_Bytes=len;
     static unsigned char dummy[4];
     di.s_out_buffer.u4_num_bufs=3;
     for(int i=0;i<3;i++){di.s_out_buffer.pu1_bufs[i]=dummy; di.s_out_buffer.u4_min_out_buf_size[i]=i?18432:73728;}
     if(ih264d_api_function(dec,&di,&dp))errs++;
-    if(type==1||type==5){unsigned t=time_us_32()-from-held; tdec[isb]+=t; ndec[isb]++; if(t>wdec[isb])wdec[isb]=t;}
+#ifdef BENCH
+    if(type==1||type==5){unsigned t=time_us_32()-from-guard_us; tdec[isb]+=t; ndec[isb]++; if(t>wdec[isb])wdec[isb]=t;}
+#endif
     len=0;
 }
 static int put(const void *src,unsigned n){
@@ -86,18 +112,18 @@ static int put(const void *src,unsigned n){
     if(s==start4){fresh=1; return 1;}
     if(fresh){
         fresh=0;
-        left_out=0; /* B picture: nothing is built from it, so leave it out */
-        if(left_out)after++; else{emit(); memcpy(nal,start4,4); len=4;}
+        left_out=(s[0]&31)==1&&!(s[0]&0x60)&&lag>(int)frame_us; /* too late: leave out one B picture, then see again */
+        if(left_out){emit(); seen++; skipped++; lag=0;} else{emit(); memcpy(nal,start4,4); len=4;}
     }
     if(left_out)return 1;
-    if(len+n>NAL_MAX){printf("picture too big, left out\n"); len=0; left_out=1; after++; return 1;} /* a glitch until the next whole picture, but it plays on */
+    if(len+n>NAL_MAX){printf("picture too big, left out\n"); len=0; left_out=1; seen++; return 1;} /* a glitch until the next whole picture, but it plays on */
     memcpy(nal+len,s,n); len+=n; return 1;
 }
 static void keep(void){}
 static volatile int ended,parked; static volatile unsigned seekto,seekms;
 static void configure(void){
     ivd_ctl_set_config_ip_t si={0}; ivd_ctl_set_config_op_t so={0}; si.u4_size=sizeof si; so.u4_size=sizeof so;
-    /* out in the order decoded: with the B pictures left out that is the order shown, and it needs 2 buffers less */
+    /* out in the order decoded, which needs 2 buffers less; app_frame puts them in the order shown */
     si.e_cmd=IVD_CMD_VIDEO_CTL; si.e_sub_cmd=IVD_CMD_CTL_SETPARAMS; si.e_vid_dec_mode=IVD_DECODE_FRAME; si.e_frm_skip_mode=IVD_SKIP_NONE; si.e_frm_out_mode=IVD_DECODE_FRAME_OUT;
     ih264d_api_function(dec,&si,&so);
 }
@@ -113,15 +139,15 @@ static void decode(void){
     for(;;){
         demux();
         if(!want)break;
-        len=0; fresh=0; left_out=0; after=0; /* a half-read picture is dropped */
+        len=0; fresh=0; left_out=0; held.y=0; /* a half-read picture is dropped */
         parked=1; __sev(); while(want)__wfe();
         ivd_ctl_reset_ip_t ri={0}; ivd_ctl_reset_op_t ro={0}; ri.u4_size=sizeof ri; ro.u4_size=sizeof ro; ri.e_cmd=IVD_CMD_VIDEO_CTL; ri.e_sub_cmd=IVD_CMD_CTL_RESET;
         ih264d_api_function(dec,&ri,&ro);
         configure();
-        fpos=seekto; seen=(unsigned)(seekms*1000ull/frame_us); after=0;
+        fpos=seekto; seen=(unsigned)(seekms*1000ull/frame_us);
         replay_sets();
     }
-    emit();
+    emit(); show_held();
     ended=1; __sev();
     for(;;)__wfe();
 }
@@ -143,6 +169,7 @@ static void __not_in_flash_func(show)(int dma){
                 *o++=__builtin_bswap16((uint16_t)((r>>3)<<11|(g>>2)<<5|bl>>3));
             }
         }
+        srow=(y+2)*fh/dh&~1; __sev(); /* the decoder may write over these rows now */
         dma_channel_wait_for_finish_blocking(dma);
         dma_channel_transfer_from_buffer_now(dma,line[b],dw*2*2);
     }
@@ -197,9 +224,9 @@ static void seek(int by){
     int at=(int)shown_ms()+by; if(at<0)at=0;
     unsigned i=0; while(i+1<segs&&(int)segms[i+1]<=at)i++;
     osd_open(); bar(segms[i],0xFFE0); status("JUMPING"); stalled=1;
-    seekto=segoff[i]; seekms=segms[i]; full=0; __dmb(); want=1; __sev();
+    seekto=segoff[i]; seekms=segms[i]; __dmb(); want=1; __sev();
     while(!parked){watchdog_update(); stream_poll();}
-    stream_seek(seekto); full=0; t0=0; parked=0; __dmb(); want=0; __sev();
+    stream_seek(seekto); qr=qw; lag=0; t0=0; parked=0; __dmb(); want=0; __sev();
 }
 static void pause_play(void){
     uint64_t from=time_us_64();
@@ -263,20 +290,23 @@ int main(void){
     uint64_t mark=time_us_64(),stall_us=0; unsigned n=0,late=0,worst=0,total=0,stalls=0; /* report every 150 pictures */
     for(;;){
         uint64_t waited=time_us_64();
-        while(!full){
-            if(ended){for(int i=0;i<2;i++)printf("%s: %u decoded, %u us each, worst %u, errors %u\n",i?"B":"P/I",ndec[i],ndec[i]?tdec[i]/ndec[i]:0,wdec[i],errs); printf("video ended\n"); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
+        while(qr==qw){
+            if(ended&&qr==qw){
+#ifdef BENCH
+                for(int i=0;i<2;i++)printf("%s: %u decoded, %u us each, worst %u, errors %u\n",i?"B":"P/I",ndec[i],ndec[i]?tdec[i]/ndec[i]:0,wdec[i],errs);
+#endif
+                printf("video ended\n"); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
             watchdog_update(); stream_poll(); keys();
             if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); bar(shown_ms(),0xFFE0); status("BUFFERING"); stalled=1;}
         }
+        __dmb(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
         uint64_t now=time_us_64(),at;
         if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
-        if(!t0)t0=now-fdue*(uint64_t)frame_us;
+        if(!t0)t0=now+frame_us-fdue*(uint64_t)frame_us; /* one picture of slack for the decoder */
         at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
-        if(now>at+20000){late++; if(now>at+200000)t0+=now-at;} 
-#ifndef BENCH
-        else while(time_us_64()<at){watchdog_update(); stream_poll();}
-#endif
-        ;static int pfw,pfh;
+        lag=now>at&&now<=at+200000?now-at:0;
+        if(now>at+20000){late++; if(now>at+200000){t0+=now-at+frame_us; now=at;}} else while(time_us_64()<at){watchdog_update(); stream_poll();}
+        static int pfw,pfh;
         if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
             pfw=fw; pfh=fh;
             if((long)fw*OSD_Y>(long)fh*320){dw=320; dh=(int)((long)320*fh/fw);} else {dh=OSD_Y; dw=(int)((long)OSD_Y*fw/fh);}
@@ -293,11 +323,11 @@ int main(void){
         unsigned us=time_us_64()-a; total+=us; if(us>worst)worst=us;
         static uint64_t told; /* twice a second, unseen: which moment is on the screen, for the computer's sound */
         if(a-told>500000){told=a; printf("\033]7777;t;%u\007",(unsigned)(fdue*(uint64_t)frame_us/1000));}
-        full=0; __sev();
+        srow=0; __dmb(); qr++; __sev();
         if(stalled){stalled=0; status(""); osd_open();}
         clock_line();
         keys();
-        if(!total&&!n){extern char __StackLimit; extern void *sbrk(int); printf("heap free %u in pieces, %u untouched\n",(unsigned)mallinfo().fordblks,(unsigned)(&__StackLimit-(char*)sbrk(0)));}
-        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); mark=now;n=late=worst=total=0;}
+        if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
+        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); mark=now;n=late=worst=total=0;}
     }
 }

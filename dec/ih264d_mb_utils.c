@@ -1458,6 +1458,28 @@ void ih264d_transfer_mb_group_data(dec_struct_t * ps_dec,
                         + ps_dec->s_tran_addrecon.u2_mv_left_inc;
 
         ps_dec->ps_mv_cur += (u4_num_mbs << 4);
+        if(u4_end_of_row)
+        {   /* the bank is two rows: the one above and the current one */
+            mv_pred_t *ps_row = ps_dec->s_cur_pic.ps_mv, *s = ps_row;
+            UWORD32 n = ps_dec->u2_frm_wd_in_mbs << 4;
+            if(ps_dec->ps_cur_slice->u1_nal_ref_idc)
+            {
+                static const UWORD8 step[4] = {3, 9, 3, 1}; /* blocks 0, 3, 12, 15 */
+                struct col_mv_t *d = ps_dec->ps_col_save[ps_dec->u1_col_save_last ^ 1]
+                                + ps_dec->ps_nmb_info->u2_mby * (n >> 2);
+                UWORD32 i;
+                for(i = 0; i < n >> 2; s += step[i & 3], i++, d++)
+                {
+                    const WORD16 *mv = s->i1_ref_frame[0] >= 0 ? s->i2_mv : s->i2_mv + 2;
+                    d->i2_mv[0] = mv[0];
+                    d->i2_mv[1] = mv[1];
+                    d->u1_id = s->u1_col_ref_pic_idx;
+                    d->u1_intra = s->i1_ref_frame[0] < 0 && s->i1_ref_frame[1] < 0;
+                }
+            }
+            memcpy(ps_row - n, ps_row, n * sizeof(mv_pred_t));
+            ps_dec->ps_mv_cur = ps_row;
+        }
     }
 
     /* Increment deblock parameters pointer in external memory */

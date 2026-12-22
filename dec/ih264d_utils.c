@@ -2149,8 +2149,7 @@ WORD16 ih264d_allocate_dynamic_bufs(dec_struct_t * ps_dec)
                         ps_dec->ps_cur_sps->u1_num_ref_frames;
 
         col_flag_buffer_size = ((ps_dec->u2_pic_wd * ps_dec->u2_pic_ht) >> 4);
-        mvpred_buffer_size = sizeof(mv_pred_t)
-                        * ((ps_dec->u2_pic_wd * (ps_dec->u2_pic_ht + PAD_MV_BANK_ROW)) >> 4);
+        mvpred_buffer_size = sizeof(mv_pred_t) * ps_dec->u2_pic_wd * 2; /* the row above and the current one */
 
         u4_num_bufs = u1_num_ref_frames + 1;
 
@@ -2159,15 +2158,18 @@ WORD16 ih264d_allocate_dynamic_bufs(dec_struct_t * ps_dec)
         {
             u4_num_bufs = MAX(u4_num_bufs, 2);
         }
-        size = ALIGN64(mvpred_buffer_size) + ALIGN64(col_flag_buffer_size);
+        size = ALIGN64(mvpred_buffer_size) + ALIGN64(col_flag_buffer_size) * u4_num_bufs; /* the "did not move" flags are kept for every picture */
         pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size);
         RETURN_IF((NULL == pv_buf), IV_FAIL);
         memset(pv_buf, 0, size);
         ps_dec->pu1_mv_bank_buf_base = pv_buf;
-        pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size); /* a second one, for pictures nothing is built from */
+        size = (ps_dec->u2_pic_wd * ps_dec->u2_pic_ht >> 6) * sizeof(struct col_mv_t);
+        pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 16, size * 2);
         RETURN_IF((NULL == pv_buf), IV_FAIL);
-        memset(pv_buf, 0, size);
-        ps_dec->pu1_mv_bank_b = pv_buf;
+        memset(pv_buf, 0xff, size * 2);
+        ps_dec->ps_col_save[0] = pv_buf;
+        ps_dec->ps_col_save[1] = (void *)((UWORD8 *)pv_buf + size);
+        ps_dec->pu1_col_save_pic[0] = ps_dec->pu1_col_save_pic[1] = NULL;
     }
 
     /* Allocate Pic buffer */
@@ -2400,7 +2402,7 @@ WORD16 ih264d_free_dynamic_bufs(dec_struct_t * ps_dec)
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_v_intra_pred_line);
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->ps_nbr_mb_row);
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_mv_bank_buf_base);
-    PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_mv_bank_b);
+    PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->ps_col_save[0]);
     PS_DEC_ALIGNED_FREE(ps_dec, ps_dec->pu1_pic_buf_base);
 
     /* Free memory for mb_info maps */
@@ -2439,7 +2441,7 @@ WORD32 ih264d_create_mv_bank(void *pv_dec,
                              UWORD32 ui_height)
 {
     UWORD8  i;
-    UWORD32 col_flag_buffer_size, mvpred_buffer_size;
+    UWORD32 col_flag_buffer_size;
     UWORD8 *pu1_mv_buf_mgr_base, *pu1_mv_bank_base;
     col_mv_buf_t *ps_col_mv;
     mv_pred_t *ps_mv;
@@ -2452,8 +2454,6 @@ WORD32 ih264d_create_mv_bank(void *pv_dec,
     void *pv_mem_ctxt = ps_dec->pv_mem_ctxt;
 
     col_flag_buffer_size = ((ui_width * ui_height) >> 4);
-    mvpred_buffer_size = sizeof(mv_pred_t)
-                    * ((ui_width * (ui_height + PAD_MV_BANK_ROW)) >> 4);
 
     ih264_buf_mgr_init((buf_mgr_t *)ps_dec->pv_mv_buf_mgr);
 
@@ -2471,18 +2471,12 @@ WORD32 ih264d_create_mv_bank(void *pv_dec,
     {
         u4_num_bufs = MAX(u4_num_bufs, 2);
     }
-    pu1_buf = ps_dec->pu1_mv_bank_buf_base;
     for(i = 0 ; i < u4_num_bufs ; i++)
     {
+        /* all pictures share the motion bank; pv_mv is its second row, the current one */
         pu1_buf = ps_dec->pu1_mv_bank_buf_base;
-        pu1_col_zero_flag_buf = pu1_buf;
-        pu1_buf += ALIGN64(col_flag_buffer_size);
-
-        ps_mv = (mv_pred_t *)pu1_buf;
-        pu1_buf += ALIGN64(mvpred_buffer_size);
-
-        memset(ps_mv, 0, ((ui_width * OFFSET_MV_BANK_ROW) >> 4) * sizeof(mv_pred_t));
-        ps_mv += (ui_width*OFFSET_MV_BANK_ROW) >> 4;
+        pu1_col_zero_flag_buf = pu1_buf + ALIGN64(col_flag_buffer_size) * i;
+        ps_mv = (mv_pred_t *)(pu1_buf + ALIGN64(col_flag_buffer_size) * u4_num_bufs) + ui_width;
 
         ps_col_mv->pv_col_zero_flag = (void *)pu1_col_zero_flag_buf;
         ps_col_mv->pv_mv = (void *)ps_mv;
