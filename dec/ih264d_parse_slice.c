@@ -562,6 +562,7 @@ WORD32 ih264d_start_of_pic(dec_struct_t *ps_dec,
     ps_dec->ps_top_mb_row += 2;
 
     /* CHANGED CODE */
+    memset(ps_dec->s_cur_pic.ps_mv - (ps_dec->u2_frm_wd_in_mbs << 4), 0, (ps_dec->u2_frm_wd_in_mbs << 4) * sizeof(mv_pred_t));
     ps_dec->ps_mv_cur = ps_dec->s_cur_pic.ps_mv;
     ps_dec->ps_mv_top = ps_dec->ps_mv_top_p[0];
     /* CHANGED CODE */
@@ -958,6 +959,12 @@ WORD32 ih264d_end_of_pic(dec_struct_t *ps_dec)
             ih264d_err_pic_dispbuf_mgr(ps_dec);
             return ERROR_NEW_FRAME_EXPECTED;
         }
+    }
+
+    if(ps_cur_slice->u1_nal_ref_idc)
+    {
+        UWORD8 k = ps_dec->u1_col_save_last ^= 1;
+        ps_dec->pu1_col_save_pic[k] = ps_dec->ps_cur_pic->pu1_buf1;
     }
 
     H264_MUTEX_LOCK(&ps_dec->process_disp_mutex);
@@ -1794,7 +1801,7 @@ WORD32 ih264d_parse_decode_slice(UWORD8 u1_is_idr_slice,
                 ps_dec->u4_cur_mb_addr = (u2_first_mb_in_slice << u1_mb_aff);
 
                 ps_dec->ps_mv_cur = ps_dec->s_cur_pic.ps_mv
-                                + ((u2_first_mb_in_slice << u1_mb_aff) << 4);
+                                + ((u2_first_mb_in_slice % ps_dec->u2_frm_wd_in_mbs) << 4);
             }
         }
         else

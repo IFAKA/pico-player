@@ -1,3 +1,6 @@
 libavc v1.11.1 (Ittiam / Android, Apache-2.0, commit 95ad054), decoder and common code only, changed to fit a Pico 2 W:
 smaller tables and buffers, no picture borders (edge pixels made when needed), decoded pictures handed out through
-`app_frame`, one shared motion-vector buffer. The shared buffer is only correct when B pictures are skipped.
+`app_frame`, one shared motion-vector buffer of two macroblock rows (above, current). For B pictures each picture keeps its "did not move" flags, and the last two
+reference pictures a small copy of their motion (4 blocks per macroblock, 6 bytes each; `ps_col_save`): enough because
+YouTube sets direct_8x8_inference. `app_row` is called before each macroblock row is written, so the player can hold it.
+The compressed picture is read in place (its two copies, 23 KB, are gone): the caller's buffer is changed by a decode.

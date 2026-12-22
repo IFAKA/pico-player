@@ -892,7 +892,7 @@ WORD32 ih264d_form_mb_part_info_mp(pred_info_pkd_t *ps_pred_pkd,
 
 
 /* Pictures have no border: build the outside pixels only when a block needs them */
-static UWORD8 au1_edge[21 * 21];
+static UWORD8 au1_edge[21 * 21] __attribute__((aligned(4)));
 static void ih264d_edge(dec_struct_t *ps_dec, pred_info_t *p, UWORD8 **ref,
                         UWORD32 *stride, WORD32 chroma)
 {
@@ -900,23 +900,43 @@ static void ih264d_edge(dec_struct_t *ps_dec, pred_info_t *p, UWORD8 **ref,
     WORD32 bw = p->i1_mb_partwidth + (chroma ? 1 : 5);
     WORD32 bh = p->i1_mb_partheight + (chroma ? 1 : 5);
     WORD32 x = p->i2_edge_x, y = p->i2_edge_y, r, c;
-    WORD32 n = chroma ? 9 : 21, px = chroma ? 2 : 1;
+    WORD32 px = chroma ? 2 : 1, n = 21 - 3 * chroma, left, right;
+    UWORD8 *d = au1_edge, *last = NULL;
 
     if(x >= 0 && y >= 0 && x + bw <= w && y + bh <= h)
         return;
-    for(r = 0; r < n; r++)
+    left = CLIP3(0, bw, -x);           /* columns before the picture */
+    right = CLIP3(0, bw, x + bw - w);  /* columns after it */
+    for(r = 0; r < bh; r++, d += n)
     {
         UWORD8 *src = p->pu1_edge_base + CLIP3(0, h - 1, y + r) * p->u2_frm_wd;
-        for(c = 0; c < n; c++)
+        if(src == last)
         {
-            WORD32 s = CLIP3(0, w - 1, x + c) * px;
-            au1_edge[(r * n + c) * px] = src[s];
-            if(chroma)
-                au1_edge[(r * n + c) * px + 1] = src[s + 1];
+            memcpy(d, d - n, n);
+            continue;
+        }
+        last = src;
+        if(left + right < bw)
+            memcpy(d + left * px, src + (x + left) * px, (bw - left - right) * px);
+        if(chroma)
+        {
+            UWORD16 *e = (UWORD16 *)d, v = src[0] | src[1] << 8;
+            for(c = 0; c < left; c++)
+                e[c] = v;
+            v = src[2 * w - 2] | src[2 * w - 1] << 8;
+            for(c = bw - right; c < bw; c++)
+                e[c] = v;
+        }
+        else
+        {
+            for(c = 0; c < left; c++)
+                d[c] = src[0];
+            for(c = bw - right; c < bw; c++)
+                d[c] = src[w - 1];
         }
     }
     *ref = au1_edge;
-    *stride = n * px;
+    *stride = n;
 }
 
 /*!

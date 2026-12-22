@@ -1435,6 +1435,11 @@ typedef struct _DecStruct
 
     UWORD8 *pu1_pic_buf_base;
     UWORD8 *pu1_mv_bank_buf_base;
+    /* temporal direct reads the motion of a finished reference picture: the four corner blocks of each macroblock,
+       kept for the last two reference pictures (direct_8x8_inference reads nothing else) */
+    struct col_mv_t { WORD16 i2_mv[2]; UWORD8 u1_id, u1_intra; } *ps_col_save[2];
+    UWORD8 *pu1_col_save_pic[2]; /* which picture: its luma */
+    UWORD8 u1_col_save_last;
     UWORD8 *pu1_init_dpb_base;
 
     ih264_default_weighted_pred_ft *pf_default_weighted_pred_luma;

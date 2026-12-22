@@ -51,6 +51,7 @@
 #include "ih264_macros.h"
 #include "ih264_weighted_pred.h"
 #include "ih264_platform_macros.h"
+#include "fast.h"
 
 
 /*****************************************************************************/
@@ -99,7 +100,7 @@
 *
 *******************************************************************************
 */
-void ih264_default_weighted_pred_luma(UWORD8 *pu1_src1,
+HOT void ih264_default_weighted_pred_luma(UWORD8 *pu1_src1,
                                       UWORD8 *pu1_src2,
                                       UWORD8 *pu1_dst,
                                       WORD32 src_strd1,
@@ -108,17 +109,12 @@ void ih264_default_weighted_pred_luma(UWORD8 *pu1_src1,
                                       WORD32 ht,
                                       WORD32 wd)
 {
-    WORD32 i, j;
+    WORD32 c;
 
-    src_strd1 -= wd;
-    src_strd2 -= wd;
-    dst_strd -= wd;
-
-    for(i = 0; i < ht; i++)
+    for(; ht > 0; ht--)
     {
-        for(j = 0; j < wd; j++, pu1_src1++, pu1_src2++, pu1_dst++)
-            *pu1_dst = (*pu1_src1 + *pu1_src2 + 1) >> 1;
-
+        for(c = 0; c < wd; c += 4)
+            st4(pu1_dst + c, avg4(ld4(pu1_src1 + c), ld4(pu1_src2 + c)));
         pu1_src1 += src_strd1;
         pu1_src2 += src_strd2;
         pu1_dst += dst_strd;
@@ -167,7 +163,7 @@ void ih264_default_weighted_pred_luma(UWORD8 *pu1_src1,
 *
 *******************************************************************************
 */
-void ih264_default_weighted_pred_chroma(UWORD8 *pu1_src1,
+HOT void ih264_default_weighted_pred_chroma(UWORD8 *pu1_src1,
                                         UWORD8 *pu1_src2,
                                         UWORD8 *pu1_dst,
                                         WORD32 src_strd1,
@@ -176,19 +172,12 @@ void ih264_default_weighted_pred_chroma(UWORD8 *pu1_src1,
                                         WORD32 ht,
                                         WORD32 wd)
 {
-    WORD32 i, j;
+    WORD32 c;
 
-    wd = wd << 1;
-
-    src_strd1 -= wd;
-    src_strd2 -= wd;
-    dst_strd -= wd;
-
-    for(i = 0; i < ht; i++)
+    for(; ht > 0; ht--)
     {
-        for(j = 0; j < wd; j++, pu1_src1++, pu1_src2++, pu1_dst++)
-            *pu1_dst = (*pu1_src1 + *pu1_src2 + 1) >> 1;
-
+        for(c = 0; c < 2 * wd; c += 4)
+            st4(pu1_dst + c, avg4(ld4(pu1_src1 + c), ld4(pu1_src2 + c)));
         pu1_src1 += src_strd1;
         pu1_src2 += src_strd2;
         pu1_dst += dst_strd;

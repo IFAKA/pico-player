@@ -58,6 +58,7 @@
 #include "ih264d_parse_islice.h"
 #include "ih264d_process_bslice.h"
 #include "ih264d_process_intra_mb.h"
+void app_row(const UWORD8 *base, int row); /* play.c */
 
 void ih264d_init_cabac_contexts(UWORD8 u1_slice_type, dec_struct_t * ps_dec);
 
@@ -352,6 +353,9 @@ WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
 
 
 
+
+    if(u4_mb_idx < u4_num_mbs) /* the player may still be showing the picture this memory had before */
+        app_row(ps_dec->ps_cur_pic->pu1_buf1, ps_dec->ps_nmb_info[u4_mb_idx].u2_mby);
 
     /* N Mb MC Loop */
     for(i = u4_mb_idx; i < u4_num_mbs; i++)

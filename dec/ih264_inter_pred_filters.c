@@ -58,6 +58,16 @@
 #include "ih264_macros.h"
 #include "ih264_inter_pred_filters.h"
 #include "ih264_platform_macros.h"
+#include "fast.h"
+
+/* One block, four pixels at a time. X = the four new pixels at p. */
+#define BLOCK4(X)                                                   \
+    for(; ht > 0; ht--, pu1_src += src_strd, pu1_dst += dst_strd)   \
+        for(WORD32 c = 0; c < wd; c += 4)                           \
+        {                                                           \
+            const UWORD8 *p = pu1_src + c;                          \
+            st4(pu1_dst + c, X);                                    \
+        }
 
 
 /*****************************************************************************/
@@ -118,7 +128,7 @@ const WORD32 ih264_g_six_tap[3] =
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_copy(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_copy(UWORD8 *pu1_src,
                                 UWORD8 *pu1_dst,
                                 WORD32 src_strd,
                                 WORD32 dst_strd,
@@ -127,20 +137,9 @@ void ih264_inter_pred_luma_copy(UWORD8 *pu1_src,
                                 UWORD8 *pu1_tmp,
                                 WORD32 dydx)
 {
-    WORD32 row, col;
-
     UNUSED(pu1_tmp);
     UNUSED(dydx);
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++)
-        {
-            pu1_dst[col] = pu1_src[col];
-        }
-
-        pu1_src += src_strd;
-        pu1_dst += dst_strd;
-    }
+    BLOCK4(ld4(p))
 }
 
 /**
@@ -240,7 +239,7 @@ void ih264_interleave_copy(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_horz(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_horz(UWORD8 *pu1_src,
                                 UWORD8 *pu1_dst,
                                 WORD32 src_strd,
                                 WORD32 dst_strd,
@@ -249,24 +248,9 @@ void ih264_inter_pred_luma_horz(UWORD8 *pu1_src,
                                 UWORD8 *pu1_tmp,
                                 WORD32 dydx)
 {
-    WORD32 row, col;
-    WORD16 i2_tmp;
-
     UNUSED(pu1_tmp);
     UNUSED(dydx);
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++)
-        {
-            i2_tmp = ih264_g_six_tap[0] * (pu1_src[col - 2] + pu1_src[col + 3])
-                     + ih264_g_six_tap[1] * (pu1_src[col - 1] + pu1_src[col + 2])
-                     + ih264_g_six_tap[2] * (pu1_src[col] + pu1_src[col + 1]);
-            i2_tmp = (i2_tmp + 16) >> 5;
-            pu1_dst[col] = CLIP_U8(i2_tmp);
-        }
-        pu1_src += src_strd;
-        pu1_dst += dst_strd;
-    }
+    BLOCK4(half4(p, 1))
 }
 
 /**
@@ -310,7 +294,7 @@ void ih264_inter_pred_luma_horz(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_vert(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_vert(UWORD8 *pu1_src,
                                 UWORD8 *pu1_dst,
                                 WORD32 src_strd,
                                 WORD32 dst_strd,
@@ -319,24 +303,39 @@ void ih264_inter_pred_luma_vert(UWORD8 *pu1_src,
                                 UWORD8 *pu1_tmp,
                                 WORD32 dydx)
 {
-    WORD32 row, col;
-    WORD16 i2_tmp;
-
     UNUSED(pu1_tmp);
     UNUSED(dydx);
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++)
+    BLOCK4(half4(p, src_strd))
+}
+
+/* Half-way in both directions: sideways first (kept in 16 bits), then down. */
+FI UWORD32 centre2(const UWORD8 *t, WORD32 n)
+{
+    UWORD32 a = ADD2(ld4(t), ld4(t + 5 * n)), b = ADD2(ld4(t + n), ld4(t + 4 * n)),
+            m = ADD2(ld4(t + 2 * n), ld4(t + 3 * n));
+    WORD32 l = (WORD16)a - 5 * (WORD16)b + 20 * (WORD16)m + 512;
+    WORD32 h = ((WORD32)a >> 16) - 5 * ((WORD32)b >> 16) + 20 * ((WORD32)m >> 16) + 512;
+    return SAT8(l >> 10) | (SAT8(h >> 10) << 16);
+}
+HOT static void centre(const UWORD8 *src, UWORD8 *dst, WORD32 src_strd,
+                       WORD32 dst_strd, WORD32 ht, WORD32 wd, UWORD8 *tmp)
+{
+    WORD32 r, c, n = 2 * wd;
+    UWORD8 *t = tmp;
+
+    src -= 2 * src_strd;
+    for(r = 0; r < ht + 5; r++, src += src_strd)
+        for(c = 0; c < wd; c += 4, t += 8)
         {
-            i2_tmp = ih264_g_six_tap[0] * (pu1_src[col - 2 * src_strd] + pu1_src[col + 3 * src_strd])
-                     + ih264_g_six_tap[1] * (pu1_src[col - 1 * src_strd] + pu1_src[col + 2 * src_strd])
-                     + ih264_g_six_tap[2] * (pu1_src[col] + pu1_src[col + 1 * src_strd]);
-            i2_tmp = (i2_tmp + 16) >> 5;
-            pu1_dst[col] = CLIP_U8(i2_tmp);
+            const UWORD8 *p = src + c;
+            UWORD32 u = ld4(p - 2), v = ld4(p - 1), w = ld4(p), x = ld4(p + 1),
+                    y = ld4(p + 2), z = ld4(p + 3);
+            st4(t, tap2(EV(u), EV(v), EV(w), EV(x), EV(y), EV(z), 0));
+            st4(t + 4, tap2(OD(u), OD(v), OD(w), OD(x), OD(y), OD(z), 0));
         }
-        pu1_src += src_strd;
-        pu1_dst += dst_strd;
-    }
+    for(t = tmp, r = 0; r < ht; r++, dst += dst_strd)
+        for(c = 0; c < wd; c += 4, t += 8)
+            st4(dst + c, centre2(t, n) | (centre2(t + 4, n) << 8));
 }
 
 /**
@@ -389,7 +388,7 @@ void ih264_inter_pred_luma_vert(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_horz_hpel_vert_hpel(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_horz_hpel_vert_hpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -398,42 +397,8 @@ void ih264_inter_pred_luma_horz_hpel_vert_hpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_tmp,
                                                WORD32 dydx)
 {
-    WORD32 row, col;
-    WORD32 tmp;
-    WORD16 *pi2_pred1_temp;
-    WORD16 *pi2_pred1;
-
     UNUSED(dydx);
-    pi2_pred1_temp = (WORD16*)pu1_tmp;
-    pi2_pred1_temp += 2;
-    pi2_pred1 = pi2_pred1_temp;
-
-    for(row = 0; row < ht; row++)
-    {
-        for(col = -2; col < wd + 3; col++)
-        {
-            tmp = ih264_g_six_tap[0] * (pu1_src[col - 2 * src_strd] + pu1_src[col + 3 * src_strd])
-                  + ih264_g_six_tap[1] * (pu1_src[col - 1 * src_strd] + pu1_src[col + 2 * src_strd])
-                  + ih264_g_six_tap[2] * (pu1_src[col] + pu1_src[col + 1 * src_strd]);
-            pi2_pred1_temp[col] = tmp;
-        }
-        pu1_src += src_strd;
-        pi2_pred1_temp = pi2_pred1_temp + wd + 5;
-    }
-
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++)
-        {
-            tmp = ih264_g_six_tap[0] * (pi2_pred1[col - 2] + pi2_pred1[col + 3])
-                  + ih264_g_six_tap[1] * (pi2_pred1[col - 1] + pi2_pred1[col + 2])
-                  + ih264_g_six_tap[2] * (pi2_pred1[col] + pi2_pred1[col + 1]);
-            tmp = (tmp + 512) >> 10;
-            pu1_dst[col] = CLIP_U8(tmp);
-        }
-        pi2_pred1 += (wd + 5);
-        pu1_dst += dst_strd;
-    }
+    centre(pu1_src, pu1_dst, src_strd, dst_strd, ht, wd, pu1_tmp);
 }
 
 /**
@@ -485,7 +450,7 @@ void ih264_inter_pred_luma_horz_hpel_vert_hpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_horz_qpel(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_horz_qpel(UWORD8 *pu1_src,
                                      UWORD8 *pu1_dst,
                                      WORD32 src_strd,
                                      WORD32 dst_strd,
@@ -494,34 +459,9 @@ void ih264_inter_pred_luma_horz_qpel(UWORD8 *pu1_src,
                                      UWORD8* pu1_tmp,
                                      WORD32 dydx)
 {
-    WORD32 row, col;
-    UWORD8 *pu1_pred1;
-    WORD32 x_offset = dydx & 0x3;
+    WORD32 o = (dydx & 3) >> 1;
     UNUSED(pu1_tmp);
-    pu1_pred1 = pu1_src + (x_offset >> 1);
-
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++, pu1_src++, pu1_dst++)
-        {
-            WORD16 i2_temp;
-            /* The logic below implements the following equation
-             i2_temp = puc_pred[-2] - 5 * (puc_pred[-1] + puc_pred[2]) +
-             20 * (puc_pred[0] + puc_pred[1]) + puc_pred[3]; */
-            i2_temp = pu1_src[-2] + pu1_src[3]
-                      - (pu1_src[-1] + pu1_src[2])
-                      + ((pu1_src[0] + pu1_src[1] - pu1_src[-1] - pu1_src[2]) << 2)
-                      + ((pu1_src[0] + pu1_src[1]) << 4);
-            i2_temp = (i2_temp + 16) >> 5;
-            i2_temp = CLIP_U8(i2_temp);
-            *pu1_dst = (i2_temp + *pu1_pred1 + 1) >> 1;
-
-            pu1_pred1++;
-        }
-        pu1_dst += dst_strd - wd;
-        pu1_src += src_strd - wd;
-        pu1_pred1 += src_strd - wd;
-    }
+    BLOCK4(avg4(half4(p, 1), ld4(p + o)))
 }
 
 /**
@@ -573,7 +513,7 @@ void ih264_inter_pred_luma_horz_qpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_vert_qpel(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_vert_qpel(UWORD8 *pu1_src,
                                      UWORD8 *pu1_dst,
                                      WORD32 src_strd,
                                      WORD32 dst_strd,
@@ -582,41 +522,9 @@ void ih264_inter_pred_luma_vert_qpel(UWORD8 *pu1_src,
                                      UWORD8* pu1_tmp,
                                      WORD32 dydx)
 {
-    WORD32 row, col;
-    WORD32 y_offset = dydx >> 2;
-    WORD32 off1, off2, off3;
-    UWORD8 *pu1_pred1;
+    WORD32 o = ((dydx >> 2) & 3) >> 1 ? src_strd : 0;
     UNUSED(pu1_tmp);
-    y_offset = y_offset & 0x3;
-
-    off1 = src_strd;
-    off2 = src_strd << 1;
-    off3 = off1 + off2;
-
-    pu1_pred1 = pu1_src + (y_offset >> 1) * src_strd;
-
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++, pu1_dst++, pu1_src++, pu1_pred1++)
-        {
-            WORD16 i2_temp;
-            /* The logic below implements the following equation
-             i16_temp = puc_pred[-2*src_strd] + puc_pred[3*src_strd] -
-             5 * (puc_pred[-1*src_strd] + puc_pred[2*src_strd])  +
-             20 * (puc_pred[0] + puc_pred[src_strd]); */
-            i2_temp = pu1_src[-off2] + pu1_src[off3]
-                       - (pu1_src[-off1] + pu1_src[off2])
-                       + ((pu1_src[0] + pu1_src[off1] - pu1_src[-off1] - pu1_src[off2]) << 2)
-                       + ((pu1_src[0] + pu1_src[off1]) << 4);
-            i2_temp = (i2_temp + 16) >> 5;
-            i2_temp = CLIP_U8(i2_temp);
-
-            *pu1_dst = (i2_temp + *pu1_pred1 + 1) >> 1;
-        }
-        pu1_src += src_strd - wd;
-        pu1_pred1 += src_strd - wd;
-        pu1_dst += dst_strd - wd;
-    }
+    BLOCK4(avg4(half4(p, src_strd), ld4(p + o)))
 }
 
 /**
@@ -668,7 +576,7 @@ void ih264_inter_pred_luma_vert_qpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_horz_qpel_vert_qpel(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_horz_qpel_vert_qpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -677,58 +585,9 @@ void ih264_inter_pred_luma_horz_qpel_vert_qpel(UWORD8 *pu1_src,
                                                UWORD8* pu1_tmp,
                                                WORD32 dydx)
 {
-    WORD32 row, col;
-    WORD32 x_offset = dydx & 0x3;
-    WORD32 y_offset = dydx >> 2;
-
-    WORD32 off1, off2, off3;
-    UWORD8* pu1_pred_vert, *pu1_pred_horz;
+    WORD32 h = ((dydx >> 2) & 3) >> 1 ? src_strd : 0, v = (dydx & 3) >> 1;
     UNUSED(pu1_tmp);
-    y_offset = y_offset & 0x3;
-
-    off1 = src_strd;
-    off2 = src_strd << 1;
-    off3 = off1 + off2;
-
-    pu1_pred_horz = pu1_src + (y_offset >> 1) * src_strd;
-    pu1_pred_vert = pu1_src + (x_offset >> 1);
-
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd;
-                        col++, pu1_dst++, pu1_pred_vert++, pu1_pred_horz++)
-        {
-            WORD16 i2_temp_vert, i2_temp_horz;
-            /* The logic below implements the following equation
-             i2_temp = puc_pred[-2*src_strd] + puc_pred[3*src_strd] -
-             5 * (puc_pred[-1*src_strd] + puc_pred[2*src_strd])  +
-             20 * (puc_pred[0] + puc_pred[src_strd]); */
-            i2_temp_vert = pu1_pred_vert[-off2] + pu1_pred_vert[off3]
-                            - (pu1_pred_vert[-off1] + pu1_pred_vert[off2])
-                            + ((pu1_pred_vert[0] + pu1_pred_vert[off1]
-                                            - pu1_pred_vert[-off1]
-                                            - pu1_pred_vert[off2]) << 2)
-                            + ((pu1_pred_vert[0] + pu1_pred_vert[off1]) << 4);
-            i2_temp_vert = (i2_temp_vert + 16) >> 5;
-            i2_temp_vert = CLIP_U8(i2_temp_vert);
-
-            /* The logic below implements the following equation
-             i16_temp = puc_pred[-2] - 5 * (puc_pred[-1] + puc_pred[2]) +
-             20 * (puc_pred[0] + puc_pred[1]) + puc_pred[3]; */
-            i2_temp_horz = pu1_pred_horz[-2] + pu1_pred_horz[3]
-                            - (pu1_pred_horz[-1] + pu1_pred_horz[2])
-                            + ((pu1_pred_horz[0] + pu1_pred_horz[1]
-                                            - pu1_pred_horz[-1]
-                                            - pu1_pred_horz[2]) << 2)
-                            + ((pu1_pred_horz[0] + pu1_pred_horz[1]) << 4);
-            i2_temp_horz = (i2_temp_horz + 16) >> 5;
-            i2_temp_horz = CLIP_U8(i2_temp_horz);
-            *pu1_dst = (i2_temp_vert + i2_temp_horz + 1) >> 1;
-        }
-        pu1_pred_vert += (src_strd - wd);
-        pu1_pred_horz += (src_strd - wd);
-        pu1_dst += (dst_strd - wd);
-    }
+    BLOCK4(avg4(half4(p + h, 1), half4(p + v, src_strd)))
 }
 
 /**
@@ -781,7 +640,7 @@ void ih264_inter_pred_luma_horz_qpel_vert_qpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_horz_qpel_vert_hpel(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_horz_qpel_vert_hpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -790,72 +649,9 @@ void ih264_inter_pred_luma_horz_qpel_vert_hpel(UWORD8 *pu1_src,
                                                UWORD8* pu1_tmp,
                                                WORD32 dydx)
 {
-    WORD32 row, col;
-    WORD32 tmp;
-    WORD16* pi2_pred1_temp, *pi2_pred1;
-    UWORD8* pu1_dst_tmp;
-    WORD32 x_offset = dydx & 0x3;
-    WORD16 i2_macro;
-
-    pi2_pred1_temp = (WORD16*)pu1_tmp;
-    pi2_pred1_temp += 2;
-    pi2_pred1 = pi2_pred1_temp;
-    pu1_dst_tmp = pu1_dst;
-
-    for(row = 0; row < ht; row++)
-    {
-        for(col = -2; col < wd + 3; col++)
-        {
-            tmp = 0;/*ih264_g_six_tap[] is the array containing the filter coeffs*/
-            tmp = ih264_g_six_tap[0] *
-                            (pu1_src[col - 2 * src_strd] + pu1_src[col + 3 * src_strd])
-                  + ih264_g_six_tap[1] *
-                            (pu1_src[col - 1 * src_strd] + pu1_src[col + 2 * src_strd])
-                  + ih264_g_six_tap[2] *
-                            (pu1_src[col] + pu1_src[col + 1 * src_strd]);
-            pi2_pred1_temp[col] = tmp;
-        }
-
-        pu1_src += src_strd;
-        pi2_pred1_temp = pi2_pred1_temp + wd + 5;
-    }
-
-    pi2_pred1_temp = pi2_pred1;
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++)
-        {
-            tmp = 0;/*ih264_g_six_tap[] is the array containing the filter coeffs*/
-            tmp = ih264_g_six_tap[0] *
-                            (pi2_pred1[col - 2] + pi2_pred1[col + 3])
-                  + ih264_g_six_tap[1] *
-                            (pi2_pred1[col - 1] + pi2_pred1[col + 2])
-                  + ih264_g_six_tap[2] *
-                            (pi2_pred1[col] + pi2_pred1[col + 1]);
-            tmp = (tmp + 512) >> 10;
-            pu1_dst[col] = CLIP_U8(tmp);
-        }
-        pi2_pred1 += (wd + 5);
-        pu1_dst += dst_strd;
-    }
-
-    pu1_dst = pu1_dst_tmp;
-    pi2_pred1_temp += (x_offset >> 1);
-    for(row = ht; row != 0; row--)
-    {
-        for(col = wd; col != 0; col--, pu1_dst++, pi2_pred1_temp++)
-        {
-            UWORD8 uc_temp;
-            /* Clipping the output of the six tap filter obtained from the
-             first stage of the 2d filter stage */
-            *pi2_pred1_temp = (*pi2_pred1_temp + 16) >> 5;
-            i2_macro = (*pi2_pred1_temp);
-            uc_temp = CLIP_U8(i2_macro);
-            *pu1_dst = (*pu1_dst + uc_temp + 1) >> 1;
-        }
-        pi2_pred1_temp += 5;
-        pu1_dst += dst_strd - wd;
-    }
+    WORD32 o = (dydx & 3) >> 1;
+    centre(pu1_src, pu1_dst, src_strd, dst_strd, ht, wd, pu1_tmp);
+    BLOCK4(avg4(half4(p + o, src_strd), ld4(pu1_dst + c)))
 }
 
 /*!
@@ -946,7 +742,7 @@ void ih264_inter_pred_luma_horz_qpel_vert_hpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_luma_horz_hpel_vert_qpel(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_luma_horz_hpel_vert_qpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -955,69 +751,9 @@ void ih264_inter_pred_luma_horz_hpel_vert_qpel(UWORD8 *pu1_src,
                                                UWORD8* pu1_tmp,
                                                WORD32 dydx)
 {
-
-    WORD32 row, col;
-    WORD32 tmp;
-    WORD32 y_offset = dydx >> 2;
-    WORD16* pi2_pred1_temp, *pi2_pred1;
-    UWORD8* pu1_dst_tmp;
-    //WORD32 x_offset = dydx & 0x3;
-    WORD16 i2_macro;
-
-    y_offset = y_offset & 0x3;
-
-    pi2_pred1_temp = (WORD16*)pu1_tmp;
-    pi2_pred1_temp += 2 * wd;
-    pi2_pred1 = pi2_pred1_temp;
-    pu1_dst_tmp = pu1_dst;
-    pu1_src -= 2 * src_strd;
-    for(row = -2; row < ht + 3; row++)
-    {
-        for(col = 0; col < wd; col++)
-        {
-            tmp = 0;/*ih264_g_six_tap[] is the array containing the filter coeffs*/
-            tmp = ih264_g_six_tap[0] * (pu1_src[col - 2] + pu1_src[col + 3])
-                  + ih264_g_six_tap[1] * (pu1_src[col - 1] + pu1_src[col + 2])
-                  + ih264_g_six_tap[2] * (pu1_src[col] + pu1_src[col + 1]);
-            pi2_pred1_temp[col - 2 * wd] = tmp;
-        }
-
-        pu1_src += src_strd;
-        pi2_pred1_temp += wd;
-    }
-    pi2_pred1_temp = pi2_pred1;
-    for(row = 0; row < ht; row++)
-    {
-        for(col = 0; col < wd; col++)
-        {
-            tmp = 0;/*ih264_g_six_tap[] is the array containing the filter coeffs*/
-            tmp = ih264_g_six_tap[0] * (pi2_pred1[col - 2 * wd] + pi2_pred1[col + 3 * wd])
-                  + ih264_g_six_tap[1] * (pi2_pred1[col - 1 * wd] + pi2_pred1[col + 2 * wd])
-                  + ih264_g_six_tap[2] * (pi2_pred1[col] + pi2_pred1[col + 1 * wd]);
-            tmp = (tmp + 512) >> 10;
-            pu1_dst[col] = CLIP_U8(tmp);
-        }
-        pi2_pred1 += wd;
-        pu1_dst += dst_strd;
-    }
-    pu1_dst = pu1_dst_tmp;
-    pi2_pred1_temp += (y_offset >> 1) * wd;
-    for(row = ht; row != 0; row--)
-
-    {
-        for(col = wd; col != 0; col--, pu1_dst++, pi2_pred1_temp++)
-        {
-            UWORD8 u1_temp;
-            /* Clipping the output of the six tap filter obtained from the
-             first stage of the 2d filter stage */
-            *pi2_pred1_temp = (*pi2_pred1_temp + 16) >> 5;
-            i2_macro = (*pi2_pred1_temp);
-            u1_temp = CLIP_U8(i2_macro);
-            *pu1_dst = (*pu1_dst + u1_temp + 1) >> 1;
-        }
-        //pi16_pred1_temp += wd;
-        pu1_dst += dst_strd - wd;
-    }
+    WORD32 o = ((dydx >> 2) & 3) >> 1 ? src_strd : 0;
+    centre(pu1_src, pu1_dst, src_strd, dst_strd, ht, wd, pu1_tmp);
+    BLOCK4(avg4(half4(p + o, 1), ld4(pu1_dst + c)))
 }
 
 /**
@@ -1130,7 +866,7 @@ void ih264_inter_pred_luma_bilinear(UWORD8 *pu1_src1,
 *
 *******************************************************************************
 */
-void ih264_inter_pred_chroma(UWORD8 *pu1_src,
+HOT void ih264_inter_pred_chroma(UWORD8 *pu1_src,
                              UWORD8 *pu1_dst,
                              WORD32 src_strd,
                              WORD32 dst_strd,
@@ -1139,22 +875,37 @@ void ih264_inter_pred_chroma(UWORD8 *pu1_src,
                              WORD32 ht,
                              WORD32 wd)
 {
-    WORD32 row, col;
-    WORD16 i2_tmp;
+    WORD32 c, r, ex = 8 - dx, ey = 8 - dy;
 
-    for(row = 0; row < ht; row++)
+    if(!(dx | dy))
     {
-        for(col = 0; col < 2 * wd; col++)
+        for(; ht > 0; ht--, pu1_src += src_strd, pu1_dst += dst_strd)
+            for(c = 0; c < 2 * wd; c += 4)
+                st4(pu1_dst + c, ld4(pu1_src + c));
+        return;
+    }
+    /* Down one strip of four bytes at a time: the sideways sums of a row are
+       used twice, as the lower and then as the upper row. */
+    for(c = 0; c < 2 * wd; c += 4)
+    {
+        const UWORD8 *p = pu1_src + c;
+        UWORD8 *q = pu1_dst + c;
+        UWORD32 a = ld4(p), b = ld4(p + 2);
+        UWORD32 e = EV(a) * ex + EV(b) * dx, o = OD(a) * ex + OD(b) * dx;
+
+        for(r = 0; r < ht; r++, q += dst_strd)
         {
-            i2_tmp = 0; /* applies equation (8-266) in section 8.4.2.2.2 */
-            i2_tmp = (8 - dx) * (8 - dy) * pu1_src[col]
-                     + (dx) * (8 - dy) * pu1_src[col + 2]
-                     + (8 - dx) * (dy) * (pu1_src + src_strd)[col]
-                     + (dx) * (dy) * (pu1_src + src_strd)[col + 2];
-            i2_tmp = (i2_tmp + 32) >> 6;
-            pu1_dst[col] = CLIP_U8(i2_tmp);
+            UWORD32 e1, o1;
+            p += src_strd;
+            a = ld4(p);
+            b = ld4(p + 2);
+            e1 = EV(a) * ex + EV(b) * dx;
+            o1 = OD(a) * ex + OD(b) * dx;
+            e = (e * ey + e1 * dy + 0x00200020u) >> 6;
+            o = (o * ey + o1 * dy + 0x00200020u) << 2;
+            st4(q, (e & 0x00ff00ffu) | (o & 0xff00ff00u));
+            e = e1;
+            o = o1;
         }
-        pu1_src += src_strd;
-        pu1_dst += dst_strd;
     }
 }

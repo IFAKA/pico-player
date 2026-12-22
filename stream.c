@@ -11,6 +11,7 @@
 #include "hardware/sync.h"
 #include "lwip/dns.h"
 #include "lwip/altcp_tls.h"
+#include "altcp_tls_mbedtls_structs.h"
 #include "mbedtls/ssl.h"
 #include "store.h"
 #include "root_ca.h"
@@ -48,6 +49,8 @@ static void drop(void){
     if(pend){pbuf_free(pend); pend=NULL;}
     if(!pcb)return;
     altcp_recv(pcb,NULL); altcp_err(pcb,NULL);
+    altcp_mbedtls_state_t *tls=pcb->state; /* lwip forgets to free the bytes we refused: 1.5 KB or more lost each time, until no handshake fits */
+    if(tls&&tls->rx_app){pbuf_free(tls->rx_app); tls->rx_app=NULL;}
     if(altcp_close(pcb))altcp_abort(pcb);
     pcb=NULL;
 }
@@ -83,7 +86,7 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
         for(struct pbuf *q=p;q&&!yres;q=q->next) yres=resolving==1?ytp_feed(q->payload,q->len):yts_feed(q->payload,q->len);
         altcp_recved(c,p->tot_len); pbuf_free(p); heard=get_absolute_time(); return ERR_OK;
     }
-    if(body&&p->tot_len>RING-(wr-rd)){ /* no room for a whole TLS record: keep it, and stream_poll moves it in as the decoder eats (never wait here: core 0 also draws, and the decoder waits for that) */
+    if(body&&(pend||p->tot_len>RING-(wr-rd))){ /* behind a kept one everything waits, or the bytes change order */ /* no room for a whole TLS record: keep it, and stream_poll moves it in as the decoder eats (never wait here: core 0 also draws, and the decoder waits for that) */
         if(pend)return ERR_MEM;
         pend=p; poff=0; heard=get_absolute_time(); drain(); return ERR_OK;
     }
@@ -120,7 +123,7 @@ static err_t connected(void *a,struct altcp_pcb *c,err_t e){
     if(bad)end("send");
     return ERR_OK;
 }
-static void broken(void *a,err_t e){pcb=NULL; printf("connection error %d\n",e);}
+static void broken(void *a,err_t e){pcb=NULL; heard=get_absolute_time(); printf("connection error %d\n",e);}
 static void resolved(const char *n,const ip_addr_t *i,void *a){if(i){ip=*i; found=1;}else found=-1;}
 static void start(void){ /* ask for everything from byte `got` on */
     hlen=0; body=0; acked=wr; heard=get_absolute_time();
@@ -130,6 +133,16 @@ static void start(void){ /* ask for everything from byte `got` on */
     if(altcp_connect(pcb,&ip,443,connected))end("connect");
 }
 static void split(void),lookup(void);
+static int rejoin(void){ /* 1 = the Wi-Fi was lost, and joining it again is on its way */
+    int link=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA);
+    if(link==CYW43_LINK_UP)return 0;
+    if(link<=CYW43_LINK_DOWN){ /* not joining yet, or that failed */
+        char ssid[33]={0},pass[65]={0}; const unsigned char *net=IN_FLASH(NET_AT_OFF);
+        memcpy(ssid,net+12,32); memcpy(pass,net+12+33,64);
+        cyw43_arch_wifi_connect_async(ssid,pass[0]?pass:NULL,pass[0]?CYW43_AUTH_WPA2_MIXED_PSK:CYW43_AUTH_OPEN);
+    }
+    printf("joining the Wi-Fi again (link %d)\n",link); return 1;
+}
 void stream_poll(void){
     cyw43_arch_poll(); drain();
     if(redir){redir=0; drop(); split(); lookup(); tries=0; start(); return;}
@@ -138,13 +151,18 @@ void stream_poll(void){
     if(over)return;
     if(wr-rd>RING/2)heard=get_absolute_time(); /* a full ring stops the sender: silence then is not a dead link (a song takes it slowly) */
     if(body&&got>=total){over=1; drop(); __sev(); return;}
-    if(pend||(pcb&&absolute_time_diff_us(heard,get_absolute_time())<3000000))return; /* no bytes for 3 s: the link is dead, open it again */
-    static unsigned from; /* five tries in a row that bring nothing: give up */
+    /* Only used bytes are acknowledged, so while the ring holds more than the window minus one 16 KB TLS record the server may not finish the next record: that silence is ours, not a dead link */
+    if(pcb&&body&&wr-rd>TCP_WND-MBEDTLS_SSL_IN_CONTENT_LEN-1024)heard=get_absolute_time();
+    /* then 5 s of silence: open it again. A connection that failed: wait 1 s longer after each try */
+    int64_t quiet=absolute_time_diff_us(heard,get_absolute_time());
+    if(pend||(pcb?quiet<5000000:quiet<1000000LL*tries))return;
+    static unsigned from; /* eight tries in a row that bring nothing: give up */
     if(got>from)tries=0;
     from=got;
-    if(++tries>5)end("connection lost");
+    if(++tries>8)end("connection lost");
     int32_t rssi=0; cyw43_wifi_get_rssi(&cyw43_state,&rssi);
     stream_reconnects++; printf("connecting again at %u KB (ring %u, ring waits %u for %u ms, refused %u, pcb %d, signal %d dBm, link %d)\n",got/1024,wr-rd,spins,spun,memfull,pcb!=NULL,(int)rssi,cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA));
+    if(rejoin()){drop(); heard=get_absolute_time(); return;}
     printf("heap before %u",(unsigned)mallinfo().fordblks); drop(); printf(" after drop %u",(unsigned)mallinfo().fordblks); start(); printf(" after start %u\n",(unsigned)mallinfo().fordblks);
 }
 void stream_idle(void){heard=get_absolute_time(); tries=0;}
