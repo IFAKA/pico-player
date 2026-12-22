@@ -1,12 +1,27 @@
-# pico-yt
+# pico-player
 
-One player for picoos, all on the Pico: `yt WORDS` (videos) and `music WORDS` (YouTube Music songs, shown as their cover).
-The Pico searches, streams, decodes and draws; the computer only plays the sound. Grew out of pico-yt and replaces pico-ytmusic.
-Keys: space pause, arrows jump, `n` next, `b` list, `/` new search, `q` quit. Controls are drawn over the picture.
+A YouTube video and YouTube Music player that runs on a Raspberry Pi Pico 2 W (stock 150 MHz) with a 320x240 screen.
+The Pico searches, finds the video address, streams 144p H.264 over HTTPS, decodes it and draws it.
+Test videos on the board ran at about 24 and 30 pictures per second.
 
-A YouTube player for the Raspberry Pi Pico 2 W and an ILI9341 320x240 screen. The Pico does everything itself over Wi-Fi:
-it searches, finds the video address, streams 144p H.264 over HTTPS and decodes it. Nothing is saved to flash.
-Sound is played by the Mac that holds the USB cable (see `kbd.py` in picoos).
+**The computer does sound and keyboard:** the Mac on the USB cable plays the sound and sends your keys
+(`kbd.py` in [picoos](https://github.com/IFAKA/picoos)). Nothing is saved to flash.
+
+Hobby project, not connected to or approved by YouTube or Google. Playing videos this way may break YouTube's
+Terms of Service; use it at your own risk.
+
+## Use
+
+`yt WORDS` plays videos, `music WORDS` plays songs (shown as their cover).
+Keys: space pause, arrows jump, `n` next, `b` list, `/` new search, `q` quit.
+
+## Hardware
+
+- Raspberry Pi Pico 2 W
+- ILI9341 320x240 SPI screen: SCK GP18, MOSI GP19, CS GP17, DC GP20, RST GP21, backlight GP22, power and ground
+- 2.4 GHz Wi-Fi (set up in picoos: `wifi NAME`)
+
+## Code
 
 This is the player program. It is started by [picoos](https://github.com/IFAKA/picoos), which restarts the board into it
 for each search or video. The two share the flash layout in `store.h` (the same numbers as `src/layout.h` in picoos).
@@ -27,6 +42,10 @@ cmake --build build        # build/ytplay.elf
 
 picoos loads it with `picotool load build/ytplay.elf` (`picoos install` finds it in `../player`, or set `YT_ELF`).
 The player lives at flash 0x10310000, after picoos and its files.
+
+## License
+
+MIT ([LICENSE](LICENSE)). `dec/` is libavc, Apache-2.0 ([license](dec/LICENSE), [notice](dec/NOTICE)).
 
 ## Support
 
