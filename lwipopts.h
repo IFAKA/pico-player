@@ -21,6 +21,7 @@
 #define TCP_MAXRTX 6
 #define TCP_SND_QUEUELEN ((4 * (TCP_SND_BUF) + (TCP_MSS - 1)) / (TCP_MSS))
 #define LWIP_DHCP 1
+#define LWIP_DHCP_DOES_ACD_CHECK 0 /* asking around if the router's address is in use takes many seconds at each start */
 #define LWIP_DNS 1
 #define DNS_TABLE_SIZE 1
 #define LWIP_NETIF_TX_SINGLE_PBUF 1
