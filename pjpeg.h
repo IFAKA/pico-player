@@ -1,7 +1,8 @@
 /* A JPEG reader for pictures bigger than the memory: progressive or baseline, any part of it, at 1/1 1/2 1/4 or 1/8.
- * The coefficients of a whole progressive picture do not fit (2.4 MB for 736x1104), so the part wanted is read in
- * horizontal bands: each band reads the file again and keeps only its own blocks' coefficients. A later pass over the
- * same frequencies needs to know which coefficients were not zero: 8 bytes for every block above and in the band.
+ * The coefficients of a whole progressive picture do not fit (2.4 MB for 736x1104). pj_index reads the file once and
+ * notes, for every scan, where each row of MCUs starts in it. Then pj_draw reads only the rows asked for, in bands that
+ * fit: a zoom costs what is on the screen, not the whole picture. A later pass over the same frequencies needs to know
+ * which coefficients were not zero: 8 bytes a block, of the whole picture for pj_index, of one band for pj_draw.
  * The compressed file stays in memory; all else is in the arena given. Plain C: the Mac tests it (pjpeg_test.c). */
 #include <stdint.h>
 #include <string.h>
@@ -10,9 +11,13 @@
 #pragma GCC optimize ("O3") /* the rest of its file is built small */
 typedef struct {uint16_t fast[512]; int32_t maxcode[18]; int delta[17]; uint8_t sym[256],ok;} pj_huff;
 typedef struct {int id,h,v,q,dc,ac,pred,bw,bh,off,sx;} pj_comp; /* bw,bh: blocks the picture needs; sx: blocks a row, with the padding */
+typedef struct {uint32_t at,bits; int16_t pred[3]; uint16_t eobrun;} pj_mark; /* at: offset in the file, bits left over << 24 */
+#define PJ_SCANS 24
+typedef struct {int scans,rows; uint32_t next[PJ_SCANS]; pj_mark m[];} pj_idx; /* m[scan*rows+MCU row] */
 typedef struct {
+    pj_idx *idx; const uint8_t *base; int record,scan; unsigned idxcap;
     const uint8_t *p,*end; uint32_t bits; int nbits,marker;
-    int w,h,nc,hmax,vmax,mcux,mcuy,progressive,restart;
+    int w,h,nc,hmax,vmax,mcux,mcuy,progressive;
     pj_comp c[3]; uint16_t qt[4][64]; pj_huff hdc[4],hac[4];
     int k,den,eobrun; int8_t slot[64]; /* k x k coefficients kept of every block */
     int mx0,mx1,my0,my1; /* the MCUs of this pass */
@@ -120,21 +125,27 @@ static int16_t *pj_at(pj_t *j,int i,int bx,int by){ /* where block (bx,by) of co
     return j->coef[i]+(y*w+x)*j->k*j->k;
 }
 /* the scan at j->p, down to the last row of the pass: what is below is not needed now */
+static void pj_note(const pj_t *j,pj_mark *s){
+    s->at=(uint32_t)(j->p-j->base)|(uint32_t)j->nbits<<24; s->bits=j->bits; s->eobrun=(uint16_t)j->eobrun;
+    for(int i=0;i<3;i++)s->pred[i]=(int16_t)j->c[i].pred;
+}
 static void pj_scan(pj_t *j,int n,const int *who,int ss,int se,int ah,int al){
     j->bits=0; j->nbits=0; j->marker=0; j->eobrun=0;
     for(int i=0;i<3;i++)j->c[i].pred=0;
-    if(j->progressive&&ss&&j->k==1)return; /* 1/8: the averages are enough */
     int inter=n>1,wide=inter?j->mcux:j->c[who[0]].bw,high=inter?j->mcuy:j->c[who[0]].bh;
     int stop=inter?j->my1:j->my1*j->c[who[0]].v; if(stop<high)high=stop;
-    int left=j->restart;
-    for(int y=0;y<high;y++)for(int x=0;x<wide;x++){
-        if(j->restart&&!left){
-            left=j->restart; j->bits=0; j->nbits=0; j->eobrun=0;
-            while(j->p+1<j->end&&!(j->p[0]==0xFF&&j->p[1]>=0xD0&&j->p[1]<=0xD7))j->p++;
-            j->p+=2; j->marker=0;
-            for(int i=0;i<3;i++)j->c[i].pred=0;
+    int per=inter?1:j->c[who[0]].v,first=j->my0*per,scan=j->scan++;
+    pj_mark *mk=j->idx->m+scan*j->idx->rows;
+    if(!j->record||j->my0){ /* go on from the note */
+        if(first<high){
+            const pj_mark *s=mk+j->my0; j->p=j->base+(s->at&0xFFFFFF); j->nbits=s->at>>24; j->bits=s->bits; j->eobrun=s->eobrun;
+            for(int i=0;i<3;i++)j->c[i].pred=s->pred[i];
         }
-        left--;
+    }
+    for(int y=first;y<high;y++)for(int x=0;x<wide;x++){
+        if(j->record&&!x&&!(y%per)){
+            pj_note(j,mk+y/per);
+        }
         if(inter)for(int s=0;s<n;s++){
             pj_comp *m=&j->c[who[s]];
             for(int v=0;v<m->v;v++)for(int h=0;h<m->h;h++){
@@ -143,12 +154,13 @@ static void pj_scan(pj_t *j,int n,const int *who,int ss,int se,int ah,int al){
             }
         }else pj_block(j,&j->c[who[0]],y*j->c[who[0]].sx+x,pj_at(j,who[0],x,y),ss,se,ah,al);
     }
+    if(j->record&&j->my1<j->mcuy)pj_note(j,mk+j->my1); /* where the next slice starts */
 }
 /* every marker of the file; with decode, the scans too. 1 = read */
 static int pj_parse(pj_t *j,const uint8_t *d,unsigned n,int decode){
     const uint8_t *p=d+2,*end=d+n; int sized=0,scans=0;
     if(n<4||d[0]!=0xFF||d[1]!=0xD8)return 0;
-    j->restart=0;
+    j->scan=0; j->base=d;
     while(p+4<=end){
         if(p[0]!=0xFF||p[1]==0xFF||p[1]==0x00||(p[1]>=0xD0&&p[1]<=0xD7)){p++; continue;} /* what a scan left unread */
         int m=p[1]; if(m==0xD9)break;
@@ -183,7 +195,7 @@ static int pj_parse(pj_t *j,const uint8_t *d,unsigned n,int decode){
             sized=1;
             if(!decode)return 1;
         }
-        else if(m==0xDD&&len>=4)j->restart=s[0]<<8|s[1];
+        else if(m==0xDD&&len>=4){ if(s[0]|s[1])return 0; }
         else if(m==0xDA){
             int ns=s[0],who[3]; if(!sized||ns<1||ns>j->nc||len<6+2*ns)return 0;
             for(int i=0;i<ns;i++){
@@ -194,8 +206,14 @@ static int pj_parse(pj_t *j,const uint8_t *d,unsigned n,int decode){
             const uint8_t *t=s+1+2*ns; int ss=t[0],se=t[1],ah=t[2]>>4,al=t[2]&15;
             if(se>63||ss>se)return 0;
             j->p=e; j->end=end;
-            pj_scan(j,ns,who,ss,se,ah,al); scans++;
-            p=j->p; /* then on to the next marker */
+            if(j->scan>=PJ_SCANS||(j->record&&sizeof(pj_idx)+(j->scan+1)*j->idx->rows*sizeof(pj_mark)>j->idxcap))return 0;
+            if(!j->record&&ss&&j->k==1){p=d+j->idx->next[j->scan++]; scans++; continue;} /* 1/8: the averages are enough */
+            int now=j->scan; pj_scan(j,ns,who,ss,se,ah,al); scans++;
+            if(j->record){ /* the slice may stop inside the scan: look for the marker after it */
+                const uint8_t *q=e; while(q+2<=end&&!(q[0]==0xFF&&q[1]&&q[1]!=0xFF&&(q[1]&0xF8)!=0xD0))q++;
+                j->idx->next[now]=(uint32_t)(q-d);
+            }
+            p=d+j->idx->next[now]; /* then on to the next marker */
             continue;
         }
         else if((m&0xF0)==0xC0&&m!=0xC4&&m!=0xC8&&m!=0xCC)return 0; /* other kinds of JPEG */
@@ -208,6 +226,25 @@ static int pj_size(const uint8_t *d,unsigned n,void *arena,unsigned cap,int *w,i
     memset(j,0,sizeof *j); if(!pj_parse(j,d,n,0))return 0;
     *w=j->w; *h=j->h; return 1;
 }
+/* reads the whole file, in slices when it is tall. 1 = idx is filled, 0 = not a picture it reads, -1 = the arena is too
+ * small for it */
+static int pj_index(const uint8_t *d,unsigned n,void *arena,unsigned cap,pj_idx *idx,unsigned idxcap){
+    pj_t *j=arena; if(cap<sizeof *j||idxcap<sizeof *idx)return -1;
+    memset(j,0,sizeof *j); if(!pj_parse(j,d,n,0))return 0;
+    unsigned head=(sizeof *j+7)&~7u,nzrow=0; /* what a refining scan needs to know about one row of MCUs */
+    for(int i=0;i<j->nc&&j->progressive;i++)nzrow+=j->c[i].sx*j->c[i].v;
+    if(head+nzrow*8>cap)return -1;
+    int rows=j->mcuy,band=nzrow?(int)((cap-head)/(nzrow*8)):rows;
+    j->nz=(uint64_t*)((uint8_t*)arena+head);
+    j->k=8; memset(j->slot,-1,64); j->record=1; j->idx=idx; j->idxcap=idxcap; idx->rows=rows;
+    for(int my=0;my<rows;my+=band){
+        unsigned used=0; j->my0=my; j->my1=my+band<rows?my+band:rows;
+        for(int i=0;i<j->nc&&nzrow;i++){pj_comp *c=&j->c[i]; c->off=(int)used-my*c->v*c->sx; used+=c->sx*(j->my1-my)*c->v;}
+        memset(j->nz,0,used*8);
+        if(!pj_parse(j,d,n,1))return 0;
+    }
+    idx->scans=j->scan; return 1;
+}
 /* a k x k inverse transform of a k x k corner: the picture at 1/(8/k) */
 static void pj_idct(pj_t *j,const int16_t *c,const uint16_t *q,uint8_t *out,int stride){
     float *f=j->f,*t=j->t; const float *cs=j->cs; const int *zzpos=j->zzpos; int k=j->k,ac=0;
@@ -217,7 +254,10 @@ static void pj_idct(pj_t *j,const int16_t *c,const uint16_t *q,uint8_t *out,int 
         for(int y=0;y<k;y++)memset(out+y*stride,v,k);
         return;
     }
-    for(int y=0;y<k;y++)for(int x=0;x<k;x++){float s=0; for(int u=0;u<k;u++)s+=f[y*k+u]*cs[x*8+u]; t[y*k+x]=s;}
+    for(int y=0;y<k;y++){
+        int any=0; for(int u=0;u<k;u++)any|=c[y*k+u];
+        for(int x=0;x<k;x++){float s=0; if(any)for(int u=0;u<k;u++)s+=f[y*k+u]*cs[x*8+u]; t[y*k+x]=s;}
+    }
     for(int y=0;y<k;y++)for(int x=0;x<k;x++){
         float s=128.5f; for(int v=0;v<k;v++)s+=t[v*k+x]*cs[y*8+v];
         out[y*stride+x]=s<0?0:s>255?255:(uint8_t)s;
@@ -225,10 +265,10 @@ static void pj_idct(pj_t *j,const int16_t *c,const uint16_t *q,uint8_t *out,int 
 }
 /* Columns x0..x0+w-1 of rows y0..y0+h-1 of the picture at 1/den (den 1 2 4 8), one row at a time to `row` as RGB565,
  * top to bottom. 1 = done, 0 = not a picture it reads, -1 = the arena is too small for it. */
-static int pj_draw(const uint8_t *d,unsigned n,int den,int x0,int y0,int w,int h,void *arena,unsigned cap,void (*row)(void*,int,const uint16_t*),void *user){
+static int pj_draw(const uint8_t *d,unsigned n,pj_idx *idx,int den,int x0,int y0,int w,int h,void *arena,unsigned cap,void (*row)(void*,int,const uint16_t*),void *user){
     pj_t *j=arena; if(cap<sizeof *j)return -1;
     memset(j,0,sizeof *j); if(!pj_parse(j,d,n,0))return 0;
-    int k=8/den; j->k=k; j->den=den;
+    int k=8/den; j->k=k; j->den=den; j->idx=idx;
     int ow=(j->w+den-1)/den,oh=(j->h+den-1)/den;
     if(x0<0||y0<0||w<=0||h<=0||x0+w>ow||y0+h>oh)return 0;
     int *zzpos=j->zzpos; /* for the slot i: where its quantiser is in zigzag order */
@@ -240,13 +280,13 @@ static int pj_draw(const uint8_t *d,unsigned n,int den,int x0,int y0,int w,int h
     for(int x=0;x<k;x++)for(int u=0;u<k;u++)cs[x*8+u]=(u?0.5f:0.35355339f)*cosf((2*x+1)*u*3.14159265f/(2*k));
     int mw=j->hmax*k,mh=j->vmax*k; /* an MCU in output pixels */
     int mx0=x0/mw,mx1=(x0+w+mw-1)/mw,cols=mx1-mx0;
-    unsigned nzn=0; for(int i=0;i<j->nc;i++){j->c[i].off=nzn; nzn+=j->c[i].sx*j->mcuy*j->c[i].v;}
-    if(!j->progressive||k==1)nzn=0;
-    unsigned head=(sizeof *j+7)&~7u,fixed=head+nzn*8+w*2+16;
+    unsigned head=(sizeof *j+7)&~7u,fixed=head+w*2+16;
     unsigned per=0; for(int i=0;i<j->nc;i++)per+=cols*j->c[i].h*j->c[i].v*k*k*3; /* coefficients and pixels of one MCU row */
+    unsigned nzrow=0; if(j->progressive&&k>1)for(int i=0;i<j->nc;i++)nzrow+=j->c[i].sx*j->c[i].v; /* blocks in one MCU row, all across */
+    per+=nzrow*8;
     if(fixed+per>cap)return -1;
     int band=(cap-fixed)/per;
-    uint8_t *a=arena; uint64_t *nz=(uint64_t*)(a+head); uint16_t *line=(uint16_t*)(a+head+nzn*8);
+    uint8_t *a=arena; uint64_t *nz=(uint64_t*)(a+head); uint16_t *line=(uint16_t*)(a+head+nzrow*8*band);
     int first=y0/mh,last=(y0+h+mh-1)/mh;
     for(int my=first;my<last;my+=band){
         int my1=my+band<last?my+band:last,rows=my1-my;
@@ -256,7 +296,9 @@ static int pj_draw(const uint8_t *d,unsigned n,int den,int x0,int y0,int w,int h
             pw[i]=cols*j->c[i].h*k;
         }
         for(int i=0;i<j->nc;i++){plane[i]=at; at+=pw[i]*rows*j->c[i].v*k;}
-        memset(coef[0],0,plane[0]-(uint8_t*)coef[0]); if(nzn)memset(nz,0,nzn*8);
+        memset(coef[0],0,plane[0]-(uint8_t*)coef[0]); unsigned used=0;
+        for(int i=0;i<j->nc&&nzrow;i++){pj_comp *c=&j->c[i]; c->off=(int)used-my*c->v*c->sx; used+=c->sx*rows*c->v;}
+        memset(nz,0,used*8);
         j->mx0=mx0; j->mx1=mx1; j->my0=my; j->my1=my1; j->nz=nz;
         for(int i=0;i<j->nc;i++)j->coef[i]=coef[i];
         if(!pj_parse(j,d,n,1))return 0;

@@ -12,7 +12,7 @@ Terms of Service; use it at your own risk.
 
 ## Use
 
-`pins WORDS` shows Pinterest pictures: a grid, then one picture with zoom (+/-) and pan (arrows).
+`pins WORDS` shows Pinterest pictures: a grid, then one picture: hjkl pan, f/d zoom in/out, a/; previous/next.
 
 `yt WORDS` plays videos, `music WORDS` plays songs (shown as their cover). After an album or playlist, its radio plays on.
 Keys: space pause, arrows or `hjkl` jump (left/right 10 s, down/up 60 s), `n` next, `b` list, `/` new search, `q` quit.

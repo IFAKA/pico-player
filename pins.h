@@ -6,6 +6,9 @@
 #include "lcd.h"
 #define PINS 60
 #define PIN_NAME 48                /* "ab/cd/ef/<32 hex>.jpg" */
+#define IDX_CAP (40*1024u)          /* the row notes (pj_index), at the end of pictures */
+#define ARENA (PICTURES-IDX_CAP)
+#define IDX ((pj_idx*)(pictures+ARENA))
 #define FILE_MAX (136*1024u)       /* the biggest 736 px file seen was 124 KB; a bigger one is shown from 474 px */
 static char pin[PINS][PIN_NAME]; static int npins;
 static struct {unsigned char *to; unsigned cap,len,got,hl; int body,search,done;} dl;
@@ -57,10 +60,21 @@ static void pin_wait(void){ /* until the answer is whole, or 8 s of silence */
     heard=get_absolute_time();
     while(pcb&&!dl.done&&absolute_time_diff_us(heard,get_absolute_time())<8000000)cyw43_arch_poll();
 }
+static const char *net_name,*net_pass;
+static int pin_link(void){ /* 1 = the Wi-Fi is up; waits for it, saying so once */
+    if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)==CYW43_LINK_UP)return 1;
+    printf("pins: Wi-Fi lost, joining again\n"); status("RECONNECTING"); drop();
+    for(int i=0;i<3;i++){ /* a half-joined radio stays so: leave first */
+        cyw43_wifi_leave(&cyw43_state,CYW43_ITF_STA);
+        cyw43_arch_wifi_connect_async(net_name,net_pass[0]?net_pass:NULL,net_pass[0]?CYW43_AUTH_WPA2_MIXED_PSK:CYW43_AUTH_OPEN);
+        if(!join(net_name,net_pass,8000,1)){status(""); return 1;}
+    }
+    return 0;
+}
 /* picture i at `size` ("236x" "474x" "736x") into `file`; 0 = not this time */
 static int pin_fetch(int i,const char *size){
     for(int t=0;t<2;t++){ /* the server may have closed the kept connection: once more on a new one */
-        if(rejoin()){sleep_ms(1500); continue;}
+        if(!pin_link())return 0;
         if((!pcb||strcmp(host,"i.pinimg.com"))&&!pin_connect("i.pinimg.com"))continue;
         memset(&dl,0,sizeof dl); dl.to=file; dl.cap=FILE_MAX;
         char req[160]; int n=snprintf(req,sizeof req,"GET /%s/%s HTTP/1.1\r\nHost: i.pinimg.com\r\n\r\n",size,pin[i]);
@@ -91,7 +105,7 @@ static void pin_push(int x,int y,int w){ /* pline, the screen takes the high byt
 }
 static void busy(const char *s){ text(2,2,1,s,0xFFFF); }
 static struct {int x,y,w,h,sx,sy,ow,oh,tw,th,vx,vy,next;} v; /* where on screen, what of the picture */
-static void cell_row(void *u,int y,const uint16_t *p){ memcpy(pline,p,v.w*2); pin_push(v.x,v.y+y-v.sy,v.w); }
+static void cell_row(void *u,int y,const uint16_t *p){ cyw43_arch_poll(); memcpy(pline,p,v.w*2); pin_push(v.x,v.y+y-v.sy,v.w); }
 #define CW 104
 #define CH 112
 static int cellx(int i){return 2+i%3*106;}
@@ -102,15 +116,16 @@ static void cell_frame(int i,int colour){
 }
 static void cell_pic(int i,int at){ /* the middle of picture `at` in cell i */
     int w,h;
-    if(!pin_fetch(at,"236x")||!pj_size(file,file_len,pictures,PICTURES,&w,&h))return;
+    if(!pin_fetch(at,"236x")||!pj_size(file,file_len,pictures,ARENA,&w,&h)||pj_index(file,file_len,pictures,ARENA,IDX,IDX_CAP)!=1)return;
     int den=w/2>=CW?2:1,ow=(w+den-1)/den,oh=(h+den-1)/den;
     v.w=ow<CW?ow:CW; int ch=oh<CH?oh:CH; v.sy=(oh-ch)/2;
     v.x=cellx(i)+(CW-v.w)/2; v.y=celly(i)+(CH-ch)/2;
     rect(cellx(i),celly(i),CW,CH,0);
-    pj_draw(file,file_len,den,(ow-v.w)/2,v.sy,v.w,ch,pictures,PICTURES,cell_row,0);
+    pj_draw(file,file_len,IDX,den,(ow-v.w)/2,v.sy,v.w,ch,pictures,ARENA,cell_row,0);
 }
 /* one row of the decoded picture: every screen row that comes from it */
 static void view_row(void *u,int y,const uint16_t *p){
+    cyw43_arch_poll(); /* the radio is only served when asked */
     for(;v.next<v.h&&(v.vy+v.next)*v.oh/v.th<=y;v.next++){
         for(int i=0;i<v.w;i++)pline[i]=p[(v.vx+i)*v.ow/v.tw-v.sx];
         pin_push(v.x,v.y+v.next,v.w);
@@ -131,7 +146,10 @@ static int view_draw(int w,int h,int tw,int cx,int cy){ /* the picture tw wide, 
     int sw=(v.vx+v.w-1)*v.ow/v.tw-v.sx+1,sh=(v.vy+v.h-1)*v.oh/v.th-v.sy+1;
     if(v.x){rect(0,0,v.x,240,0); rect(v.x+v.w,0,320-v.x-v.w,240,0);}
     if(v.y){rect(0,0,320,v.y,0); rect(0,v.y+v.h,320,240-v.y-v.h,0);}
-    return pj_draw(file,file_len,den,v.sx,v.sy,sw,sh,pictures,PICTURES,view_row,0);
+    uint32_t from=time_us_32();
+    int r=pj_draw(file,file_len,IDX,den,v.sx,v.sy,sw,sh,pictures,ARENA,view_row,0);
+    printf("pins: %d px wide drawn in %u ms\n",tw,(unsigned)((time_us_32()-from)/1000));
+    return r;
 }
 /* one picture, until b: returns the last one shown */
 static int view(int at){
@@ -140,7 +158,7 @@ static int view(int at){
         int w=0,h=0,s=0,got=0;
         busy("loading...");
         for(;s<3&&!got;s++){ /* the biggest that can be read */
-            if(!pin_fetch(at,sizes[s])||!pj_size(file,file_len,pictures,PICTURES,&w,&h))continue;
+            if(!pin_fetch(at,sizes[s])||!pj_size(file,file_len,pictures,ARENA,&w,&h)||pj_index(file,file_len,pictures,ARENA,IDX,IDX_CAP)!=1)continue;
             int fit=w*240>h*320?320:w*240/h;
             lcd_bar(0,1,0); got=view_draw(w,h,fit,500,500)==1;
         }
@@ -153,12 +171,12 @@ static int view(int at){
             int c=key(),redraw=0;
             if(c<0){sleep_ms(2); continue;}
             if(c=='q'||c==3)back_to_os();
-            if(c=='b'||c==27||c=='\r'){lcd_bar(0,1,0); return at;}
-            if(c=='n'&&at+1<npins){at++; break;}
-            if(c=='p'&&at){at--; break;}
+            if(c=='s'||c=='b'||c==27||c=='\r'||(c=='d'&&!z)){lcd_bar(0,1,0); return at;}
+            if((c==';'||c=='n')&&at+1<npins){at++; break;}
+            if((c=='a'||c=='p')&&at){at--; break;}
             if(!got)continue;
-            if((c=='+'||c=='=')&&z+1<n){z++; redraw=1;}
-            else if(c=='-'&&z){z--; redraw=1;}
+            if((c=='f'||c=='+'||c=='=')&&z+1<n){z++; redraw=1;}
+            else if((c=='d'||c=='-')&&z){z--; redraw=1;}
             else if(c=='h'||c=='l'||c=='j'||c=='k'){
                 int tw=widths[z],th=h*tw/w,across=c=='h'||c=='l',side=across?320:240,len=across?tw:th,*m=across?&cx:&cy;
                 if(len<=side)continue;
@@ -179,7 +197,7 @@ static void pins_fail(const char *why){
 }
 static void pins_run(const char *ssid,const char *pass){ /* never returns */
     static char words[sizeof query];
-    pinning=1; strcpy(words,query+1);
+    pinning=1; net_name=ssid; net_pass=pass; strcpy(words,query+1);
     lcd_bar(0,1,0); status(words[0]?"JOINING WI-FI":"");
     file=malloc(FILE_MAX); if(!file)pins_fail("memory"); /* before Wi-Fi breaks the memory into pieces */
     if(cyw43_arch_init())pins_fail("radio");
@@ -202,7 +220,7 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
             int first=page*6,n=npins-first<6?npins-first:6;
             if(!drawn){
                 for(int i=0;i<n;i++)rect(cellx(i),celly(i),CW,CH,0x2104);
-                char s[60]; snprintf(s,sizeof s,"%d/%d  arrows Enter  n/p page  / find  q out",page+1,(npins+5)/6);
+                char s[60]; snprintf(s,sizeof s,"%d/%d  hjkl f open  a/; page  / find  q out",page+1,(npins+5)/6);
                 text(4,231,1,s,0x8410); cell_frame(sel,0x07FF);
             }
             cyw43_arch_poll();
@@ -211,10 +229,10 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
             else if(c=='/'){ /* new words, here: Wi-Fi is up */
                 query[0]=3; query[1]=0; ask_words(0); strcpy(words,query+1); again=1;
             }
-            else if(c=='n'&&first+6<npins)turn=1;
-            else if(c=='p'&&page)turn=-1;
+            else if((c==';'||c=='n')&&first+6<npins)turn=1;
+            else if((c=='a'||c=='p')&&page)turn=-1;
             else if(c>='1'&&c<'1'+n)pick=c-'1';
-            else if(c=='\r'||c=='\n')pick=sel;
+            else if(c=='f'||c=='\r'||c=='\n')pick=sel;
             else if(c=='h'){ if(sel)to=sel-1; else if(page){turn=-1; to=5;} }
             else if(c=='l'){ if(sel+1<n)to=sel+1; else if(first+6<npins){turn=1; to=0;} }
             else if(c=='k'&&sel>=3)to=sel-3;
