@@ -12,6 +12,8 @@ Terms of Service; use it at your own risk.
 
 ## Use
 
+`pins WORDS` shows Pinterest pictures: a grid, then one picture with zoom (+/-) and pan (arrows).
+
 `yt WORDS` plays videos, `music WORDS` plays songs (shown as their cover). After an album or playlist, its radio plays on.
 Keys: space pause, arrows or `hjkl` jump (left/right 10 s, down/up 60 s), `n` next, `b` list, `/` new search, `q` quit.
 A video search shows a 3x3 grid of thumbnails: 1-9 play, arrows or `hjkl` and Enter choose, `n`/`p` page. The chosen picture grows to full size while the video loads.
@@ -31,6 +33,7 @@ for each search or video. The two share the flash layout in `store.h` (the same 
 |---|---|
 | `play.c` | decoder loop, screen, keys, timing |
 | `stream.c` | Wi-Fi, TLS, YouTube search and address lookup, ring buffer, reconnects |
+| `pins.h`, `pjpeg.h` | Pinterest viewer; progressive JPEG reader (`pjpeg_test.c` runs it on the Mac) |
 | `yt*.h`, `demux.h` | YouTube JSON requests, MP4 reader |
 | `dec/` | [libavc](https://github.com/ittiam-systems/libavc), Android's H.264 decoder, made smaller ([changes](dec/CHANGES.md)); Apache-2.0 |
 

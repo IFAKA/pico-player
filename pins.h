@@ -1,0 +1,230 @@
+/* `pins`: Pinterest pictures. A search, a 3x2 grid, one picture with zoom and pan. Part of stream.c (it uses its
+ * connection). No account: the address the website's own search uses; not a promised service, it can change.
+ * The answer (400 KB) is read as it arrives, only the pictures' names are kept. A picture's file is kept in memory
+ * (`file`) and read again for every view (pjpeg.h): its pixels would not fit. */
+#include "pjpeg.h"
+#include "lcd.h"
+#define PINS 60
+#define PIN_NAME 48                /* "ab/cd/ef/<32 hex>.jpg" */
+#define FILE_MAX (136*1024u)       /* the biggest 736 px file seen was 124 KB; a bigger one is shown from 474 px */
+static char pin[PINS][PIN_NAME]; static int npins;
+static struct {unsigned char *to; unsigned cap,len,got,hl; int body,search,done;} dl;
+static unsigned char *file; static unsigned file_len;
+/* ---- the search answer: find each pin's 236 px picture ---- */
+static const char PIN_A[]="\"236x\":{\"width\":236,\"height\":",PIN_B[]=",\"url\":\"https://i.pinimg.com/236x/";
+static struct {int part; unsigned n; char name[PIN_NAME];} scan;
+static int pin_byte(unsigned char c){ /* 1 = the list is full */
+    if(scan.part==0){ scan.n=c==PIN_A[scan.n]?scan.n+1:c==PIN_A[0]; if(!PIN_A[scan.n]){scan.part=1; scan.n=0;} }
+    else if(scan.part==1){
+        if(!scan.n&&c>='0'&&c<='9')return 0;
+        if(c!=PIN_B[scan.n]){scan.part=0; scan.n=0;}else if(!PIN_B[++scan.n]){scan.part=2; scan.n=0;}
+    }else if(c!='"'){ if(scan.n<PIN_NAME-1)scan.name[scan.n++]=c; else{scan.part=0; scan.n=0;} }
+    else{
+        scan.name[scan.n]=0; scan.part=0; scan.n=0;
+        int i=0; while(i<npins&&strcmp(pin[i],scan.name))i++;
+        if(i==npins)strcpy(pin[npins++],scan.name);
+    }
+    return npins==PINS;
+}
+static err_t pin_got(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
+    if(!p){dl.done=1; altcp_recv(c,NULL); altcp_err(c,NULL); pcb=NULL; if(altcp_close(c)){altcp_abort(c); return ERR_ABRT;} return ERR_OK;}
+    for(struct pbuf *q=p;q&&!dl.done;q=q->next){
+        const unsigned char *s=q->payload;
+        if(dl.search){ if(yth_feed(s,q->len,pin_byte))dl.done=1; continue; }
+        for(unsigned i=0;i<q->len&&!dl.done;i++){
+            if(dl.body){ dl.to[dl.got++]=s[i]; if(dl.got==dl.len)dl.done=1; continue; }
+            if(dl.hl>=sizeof head-1){dl.done=1; break;}
+            head[dl.hl++]=s[i];
+            if(dl.hl<4||memcmp(head+dl.hl-4,"\r\n\r\n",4))continue;
+            head[dl.hl]=0; dl.len=header("Content-Length:"); dl.body=1;
+            if(dl.hl<12||memcmp(head+9,"200",3)||!dl.len||dl.len>dl.cap){dl.len=0; dl.done=1;}
+        }
+    }
+    altcp_recved(c,p->tot_len); pbuf_free(p); heard=get_absolute_time(); return ERR_OK;
+}
+static int pin_connect(const char *to){
+    absolute_time_t limit=make_timeout_time_ms(10000);
+    drop(); strcpy(host,to); lookup(); up=0;
+    if(!(pcb=altcp_tls_new(cfg,IPADDR_TYPE_V4)))return 0;
+    mbedtls_ssl_set_hostname(altcp_tls_context(pcb),host);
+    altcp_recv(pcb,pin_got); altcp_err(pcb,broken);
+    if(altcp_connect(pcb,&ip,443,pic_up)){drop(); return 0;}
+    while(!up&&pcb&&!time_reached(limit))cyw43_arch_poll();
+    if(!up)drop();
+    return up&&pcb;
+}
+static void pin_wait(void){ /* until the answer is whole, or 8 s of silence */
+    heard=get_absolute_time();
+    while(pcb&&!dl.done&&absolute_time_diff_us(heard,get_absolute_time())<8000000)cyw43_arch_poll();
+}
+/* picture i at `size` ("236x" "474x" "736x") into `file`; 0 = not this time */
+static int pin_fetch(int i,const char *size){
+    for(int t=0;t<2;t++){ /* the server may have closed the kept connection: once more on a new one */
+        if(rejoin()){sleep_ms(1500); continue;}
+        if((!pcb||strcmp(host,"i.pinimg.com"))&&!pin_connect("i.pinimg.com"))continue;
+        memset(&dl,0,sizeof dl); dl.to=file; dl.cap=FILE_MAX;
+        char req[160]; int n=snprintf(req,sizeof req,"GET /%s/%s HTTP/1.1\r\nHost: i.pinimg.com\r\n\r\n",size,pin[i]);
+        if(!altcp_write(pcb,req,n,TCP_WRITE_FLAG_COPY)&&!altcp_output(pcb))pin_wait();
+        if(dl.len&&dl.got==dl.len){file_len=dl.len; return 1;}
+        int refused=dl.done&&dl.body; drop(); if(refused)break;
+    }
+    return 0;
+}
+static void pin_search(const char *words){
+    char *req=(char*)pictures; unsigned cap=2048,n;
+    n=snprintf(req,cap,"GET /resource/BaseSearchResource/get/?data=%%7B%%22options%%22%%3A%%7B%%22query%%22%%3A%%22");
+    for(const unsigned char *w=(const unsigned char*)words;*w&&n<1200;w++){
+        if((*w|32)>='a'&&(*w|32)<='z'||*w>='0'&&*w<='9')req[n++]=*w;
+        else if(*w!='"'&&*w!='\\')n+=snprintf(req+n,cap-n,"%%%02X",*w);
+    }
+    n+=snprintf(req+n,cap-n,"%%22%%2C%%22scope%%22%%3A%%22pins%%22%%2C%%22page_size%%22%%3A60%%7D%%2C%%22context%%22%%3A%%7B%%7D%%7D HTTP/1.1\r\n"
+        "Host: www.pinterest.com\r\nUser-Agent: Mozilla/5.0\r\nX-Pinterest-PWS-Handler: www/search/[scope].js\r\nConnection: close\r\n\r\n");
+    npins=0; memset(&scan,0,sizeof scan); memset(&dl,0,sizeof dl); dl.search=1; yth_reset();
+    if(pin_connect("www.pinterest.com")&&!altcp_write(pcb,req,n,TCP_WRITE_FLAG_COPY)&&!altcp_output(pcb))pin_wait();
+    drop();
+}
+/* ---- drawing ---- */
+static uint16_t pline[320];
+static void pin_push(int x,int y,int w){ /* pline, the screen takes the high byte first */
+    for(int i=0;i<w;i++)pline[i]=pline[i]>>8|pline[i]<<8;
+    lcd_blit(x,y,w,1,(const uint8_t*)pline);
+}
+static void busy(const char *s){ text(2,2,1,s,0xFFFF); }
+static struct {int x,y,w,h,sx,sy,ow,oh,tw,th,vx,vy,next;} v; /* where on screen, what of the picture */
+static void cell_row(void *u,int y,const uint16_t *p){ memcpy(pline,p,v.w*2); pin_push(v.x,v.y+y-v.sy,v.w); }
+#define CW 104
+#define CH 112
+static int cellx(int i){return 2+i%3*106;}
+static int celly(int i){return 1+i/3*114;}
+static void cell_frame(int i,int colour){
+    int x=cellx(i)-2,y=celly(i)-1;
+    rect(x,y,CW+4,1,colour); rect(x,y+CH+1,CW+4,1,colour); rect(x,y,2,CH+2,colour); rect(x+CW+2,y,2,CH+2,colour);
+}
+static void cell_pic(int i,int at){ /* the middle of picture `at` in cell i */
+    int w,h;
+    if(!pin_fetch(at,"236x")||!pj_size(file,file_len,pictures,PICTURES,&w,&h))return;
+    int den=w/2>=CW?2:1,ow=(w+den-1)/den,oh=(h+den-1)/den;
+    v.w=ow<CW?ow:CW; int ch=oh<CH?oh:CH; v.sy=(oh-ch)/2;
+    v.x=cellx(i)+(CW-v.w)/2; v.y=celly(i)+(CH-ch)/2;
+    rect(cellx(i),celly(i),CW,CH,0);
+    pj_draw(file,file_len,den,(ow-v.w)/2,v.sy,v.w,ch,pictures,PICTURES,cell_row,0);
+}
+/* one row of the decoded picture: every screen row that comes from it */
+static void view_row(void *u,int y,const uint16_t *p){
+    for(;v.next<v.h&&(v.vy+v.next)*v.oh/v.th<=y;v.next++){
+        for(int i=0;i<v.w;i++)pline[i]=p[(v.vx+i)*v.ow/v.tw-v.sx];
+        pin_push(v.x,v.y+v.next,v.w);
+    }
+}
+static int view_draw(int w,int h,int tw,int cx,int cy){ /* the picture tw wide, (cx,cy) thousandths of it in the middle */
+    int th=h*tw/w; if(th<1)th=1;
+    int den=8; while(den>1&&(w+den-1)/den<tw)den/=2;
+    v.ow=(w+den-1)/den; v.oh=(h+den-1)/den; v.tw=tw; v.th=th;
+    v.w=tw<320?tw:320; v.h=th<240?th:240;
+    v.vx=(int)((int64_t)cx*tw/1000)-v.w/2; v.vy=(int)((int64_t)cy*th/1000)-v.h/2;
+    if(v.vx<0)v.vx=0;
+    if(v.vx>tw-v.w)v.vx=tw-v.w;
+    if(v.vy<0)v.vy=0;
+    if(v.vy>th-v.h)v.vy=th-v.h;
+    v.x=(320-v.w)/2; v.y=(240-v.h)/2; v.next=0;
+    v.sx=v.vx*v.ow/v.tw; v.sy=v.vy*v.oh/v.th;
+    int sw=(v.vx+v.w-1)*v.ow/v.tw-v.sx+1,sh=(v.vy+v.h-1)*v.oh/v.th-v.sy+1;
+    if(v.x){rect(0,0,v.x,240,0); rect(v.x+v.w,0,320-v.x-v.w,240,0);}
+    if(v.y){rect(0,0,320,v.y,0); rect(0,v.y+v.h,320,240-v.y-v.h,0);}
+    return pj_draw(file,file_len,den,v.sx,v.sy,sw,sh,pictures,PICTURES,view_row,0);
+}
+/* one picture, until b: returns the last one shown */
+static int view(int at){
+    static const char *const sizes[]={"736x","474x","236x"};
+    for(;;){
+        int w=0,h=0,s=0,got=0;
+        busy("loading...");
+        for(;s<3&&!got;s++){ /* the biggest that can be read */
+            if(!pin_fetch(at,sizes[s])||!pj_size(file,file_len,pictures,PICTURES,&w,&h))continue;
+            int fit=w*240>h*320?320:w*240/h;
+            lcd_bar(0,1,0); got=view_draw(w,h,fit,500,500)==1;
+        }
+        int fit=got&&w*240<=h*320?w*240/h:320,widths[5],n=1,z=0,cx=500,cy=500;
+        widths[0]=fit;
+        for(int k=0;got&&k<4;k++){int t=k==0?320:k==1?480:k==2?w:w*3/2; if(t>widths[n-1]&&(k<3||w<600)&&t<=w*3/2)widths[n++]=t;}
+        if(!got){lcd_bar(0,1,0); text(4,110,2,"cannot show this one",0xFFFF);}
+        for(;;){
+            cyw43_arch_poll();
+            int c=key(),redraw=0;
+            if(c<0){sleep_ms(2); continue;}
+            if(c=='q'||c==3)back_to_os();
+            if(c=='b'||c==27||c=='\r'){lcd_bar(0,1,0); return at;}
+            if(c=='n'&&at+1<npins){at++; break;}
+            if(c=='p'&&at){at--; break;}
+            if(!got)continue;
+            if((c=='+'||c=='=')&&z+1<n){z++; redraw=1;}
+            else if(c=='-'&&z){z--; redraw=1;}
+            else if(c=='h'||c=='l'||c=='j'||c=='k'){
+                int tw=widths[z],th=h*tw/w,across=c=='h'||c=='l',side=across?320:240,len=across?tw:th,*m=across?&cx:&cy;
+                if(len<=side)continue;
+                int half=side*500/len,was=*m<half?half:*m>1000-half?1000-half:*m; /* what is really in the middle */
+                int to=was+(c=='h'||c=='k'?-half:half);
+                to=to<half?half:to>1000-half?1000-half:to;
+                if(to==was)continue;
+                *m=to; redraw=1;
+            }
+            if(redraw){busy("..."); view_draw(w,h,widths[z],cx,cy);}
+        }
+    }
+}
+static void pins_fail(const char *why){
+    lcd_bar(0,1,0); notice(why);
+    for(int i=0;i<3;i++){printf("pins failed: %s\n",why); sleep_ms(1000);}
+    back_to_os();
+}
+static void pins_run(const char *ssid,const char *pass){ /* never returns */
+    static char words[sizeof query];
+    pinning=1; strcpy(words,query+1);
+    lcd_bar(0,1,0); status(words[0]?"JOINING WI-FI":"");
+    file=malloc(FILE_MAX); if(!file)pins_fail("memory"); /* before Wi-Fi breaks the memory into pieces */
+    if(cyw43_arch_init())pins_fail("radio");
+    cyw43_arch_enable_sta_mode();
+    int started=!words[0]&&!wifi_fast_join(ssid,pass),bad=1;
+    if(!words[0]){ ask_words(0); strcpy(words,query+1); status("JOINING WI-FI"); }
+    for(int i=0;i<4&&bad;i++){bad=join(ssid,pass,15000,started&&!i); if(bad)sleep_ms(1000);}
+    if(bad)pins_fail("Wi-Fi");
+    cyw43_wifi_pm(&cyw43_state,CYW43_NONE_PM);
+    cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
+    if(!cfg)pins_fail("TLS setup");
+    for(;;){
+        lcd_bar(0,1,0); status("SEARCHING");
+        pin_search(words);
+        printf("pins: %d for %s\n",npins,words);
+        if(!npins)pins_fail("nothing found");
+        lcd_bar(0,1,0);
+        int sel=0,page=0,drawn=0,again=0;
+        while(!again){
+            int first=page*6,n=npins-first<6?npins-first:6;
+            if(!drawn){
+                for(int i=0;i<n;i++)rect(cellx(i),celly(i),CW,CH,0x2104);
+                char s[60]; snprintf(s,sizeof s,"%d/%d  arrows Enter  n/p page  / find  q out",page+1,(npins+5)/6);
+                text(4,231,1,s,0x8410); cell_frame(sel,0x07FF);
+            }
+            cyw43_arch_poll();
+            int c=key(),to=sel,pick=-1,turn=0;
+            if(c=='q'||c==27||c==3)back_to_os();
+            else if(c=='/'){ /* new words, here: Wi-Fi is up */
+                query[0]=3; query[1]=0; ask_words(0); strcpy(words,query+1); again=1;
+            }
+            else if(c=='n'&&first+6<npins)turn=1;
+            else if(c=='p'&&page)turn=-1;
+            else if(c>='1'&&c<'1'+n)pick=c-'1';
+            else if(c=='\r'||c=='\n')pick=sel;
+            else if(c=='h'){ if(sel)to=sel-1; else if(page){turn=-1; to=5;} }
+            else if(c=='l'){ if(sel+1<n)to=sel+1; else if(first+6<npins){turn=1; to=0;} }
+            else if(c=='k'&&sel>=3)to=sel-3;
+            else if(c=='j'&&sel+3<n)to=sel+3;
+            if(turn){ page+=turn; sel=to==sel?0:to; lcd_bar(0,1,0); drawn=0; continue; }
+            if(to!=sel){cell_frame(sel,0); cell_frame(to,0x07FF); sel=to;}
+            if(pick>=0){ int at=view(first+pick); page=at/6; sel=at%6; drawn=0; continue; }
+            if(c<0){ /* no key waiting: the next picture */
+                if(drawn<n){cell_pic(drawn,first+drawn); drawn++;}else sleep_ms(2);
+            }
+        }
+    }
+}

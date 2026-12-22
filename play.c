@@ -62,8 +62,7 @@ void app_row(const uint8_t *base,int row){
 }
 /* The decoder's pictures (up to four 256x144) are one 216 KB block. It is set aside here, because by the time
    the decoder asks, Wi-Fi and TLS have left the free memory in pieces. */
-#define PICTURES 221184
-static unsigned char pictures[PICTURES] __attribute__((aligned(128)));
+unsigned char pictures[PICTURES] __attribute__((aligned(128)));
 static void *al(void *c,WORD32 a,WORD32 n){
     if(a==256&&n<=PICTURES)return pictures; /* the decoder's pictures, whatever their number (2 for 1 reference frame, up to 4) */
     void *p=memalign(16,n);
@@ -223,7 +222,7 @@ static void __not_in_flash_func(show)(int dma){
         dma_channel_transfer_from_buffer_now(dma,line[b],dw*2*2);
     }
 }
-static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
+void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
     uint8_t px[6*2*8*2*2]; /* on the stack: 384 bytes only while writing a letter */
     for(;*t&&x+6*sc<=320;t++,x+=6*sc){
         int c=*t,w=6*sc,h=8*sc,n=0; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
@@ -240,12 +239,12 @@ void notice(const char *t){ /* no picture on the screen: one line, centred, big 
 }
 void box_draw(int music,const char *words,int up){
     size_t n=strlen(words); char b[27];
-    text(4,80,2,music?"search YouTube Music:":"search YouTube:",C_GREY);
+    text(4,80,2,music==2?"search Pinterest:":music?"search YouTube Music:":"search YouTube:",C_GREY);
     snprintf(b,sizeof b,"%s_%25s",n>25?words+n-25:words,""); text(4,112,2,b,C_WHITE);
     text(4,200,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
     text(4,222,1,"Enter search   Esc back",C_DIM);
 }
-static void rect(int x,int y,int w,int h,int colour){
+void rect(int x,int y,int w,int h,int colour){
     uint8_t buf[640],col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C;
     for(int i=0;i<w;i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
     lcd_busy++; lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);

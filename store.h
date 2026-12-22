@@ -28,6 +28,10 @@ void load_start(const char *title,int cell),load_step(int to),load_end(void);
 int loading_screen(void);        /* restart into the search box */
 void box_draw(int music,const char *words,int up);
 int box_key(char *words,unsigned cap,int *changed);
+#define PICTURES 221184
+extern unsigned char pictures[PICTURES]; /* the video decoder's memory; free while there is no video */
+void rect(int x,int y,int w,int h,int colour);
+void text(int x,int y,int scale,const char *s,int colour);
 void stream_open(void);          /* core 0: join, ask for the video, return at its first byte */
 void stream_poll(void);          /* core 0: keep the network moving */
 extern unsigned stream_reconnects; /* how many times the connection was opened again */

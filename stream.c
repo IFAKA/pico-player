@@ -42,11 +42,11 @@ static int queued_now; /* this song came from the queue, not from the list */
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
 static void loading_keys(void);
-static int pics,gridded; /* fetching a picture; showing the grid */
+static int pics,gridded,pinning; /* fetching a picture; showing the grid; Pinterest (pins.h) */
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list (or picoos) */
     load_end(); if(gridded)watchdog_hw->scratch[1]=0; lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
-    if(gridded)back_to_os(); /* the grid itself failed: going back to it would go round for ever */
+    if(gridded||pinning)back_to_os(); /* the grid itself failed: going back to it would go round for ever */
     back_after_error();
 }
 static struct pbuf *pend; static unsigned poff; /* the part of a record that did not fit the ring yet */
@@ -252,6 +252,7 @@ void stream_search(void){ /* key / : the search box, with a list to go back to *
     restart("SRC1",is_music?"1\x02":"1",is_music?2:1);
 }
 static void loading_keys(void){ /* q stops; Esc drops what is loading: the words again, or back to the list */
+    if(pinning)return; /* pins.h reads the keys; what is typed while loading waits */
     int c=getchar_timeout_us(0);
     if(c=='q')back_to_os();
     if(c!=27||getchar_timeout_us(20000)>=0)return; /* an arrow key starts with the same byte */
@@ -430,16 +431,16 @@ static void song_version(void){ /* ask for the song itself by name. `vid` stays:
 }
 int stream_asks(void){ /* the note has no words, or words to correct: the search box */
     const char *at=(const char*)IN_FLASH(URL_AT);
-    return !memcmp(at,"SRC1",4)&&(at[4]=='?'||!at[5]||(at[5]==2&&!at[6]));
+    return !memcmp(at,"SRC1",4)&&(at[4]=='?'||!at[5]||((at[5]==2||at[5]==3)&&!at[6]));
 }
 static void ask_words(int from_list){ /* typed while the Wi-Fi joins */
-    unsigned music=query[0]==2; char *words=query+music; int link=-99,changed=1;
+    unsigned music=query[0]==2,mark=query[0]==2||query[0]==3; char *words=query+mark; int link=-99,changed=1;
     lcd_bar(0,1,0);
     for(;;){
         cyw43_arch_poll();
         int now=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA);
-        if(changed||now!=link){link=now; box_draw(music,words,link==CYW43_LINK_UP);}
-        int k=box_key(words,95-music,&changed);
+        if(changed||now!=link){link=now; box_draw(query[0]==3?2:music,words,link==CYW43_LINK_UP);}
+        int k=box_key(words,95-mark,&changed);
         if(k<0){if(from_list&&saved_rows())stream_grid(); if(from_list&&saved_rows())watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();}
         if(k>0&&*words)break;
         sleep_ms(1);
@@ -533,6 +534,7 @@ void stream_grid(void){
     restart("GRD1",note,(unsigned)n);
 }
 #pragma GCC pop_options
+#include "pins.h"
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
     const unsigned char *net=IN_FLASH(NET_AT_OFF);
@@ -549,6 +551,7 @@ void stream_open(void){
     }else if(memcmp(IN_FLASH(URL_AT),"URL1",4)||strnlen(saved,sizeof url)>=sizeof url)end("no address");
     else strcpy(url,saved);
     uint32_t irq=save_and_disable_interrupts(); flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); restore_interrupts(irq); /* one try per `yt` */
+    if(searching&&query[0]==3){ pins_run(ssid,pass); }
     static const char watch[]="https://www.youtube.com/watch?v=",song[]="https://music.youtube.com/watch?v="; /* no address yet: ask YouTube for it, here */
     if(grid_only){}
     else if(searching){resolving=2; strcpy(host,query[0]==2?"music.youtube.com":yth_host); path=yts_path_for(query);}
