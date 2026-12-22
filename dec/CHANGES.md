@@ -4,3 +4,5 @@ smaller tables and buffers, no picture borders (edge pixels made when needed), d
 reference pictures a small copy of their motion (4 blocks per macroblock, 6 bytes each; `ps_col_save`): enough because
 YouTube sets direct_8x8_inference. `app_row` is called before each macroblock row is written, so the player can hold it.
 The compressed picture is read in place (its two copies, 23 KB, are gone): the caller's buffer is changed by a decode.
+Prediction, averaging, edge smoothing (strength 1 to 3) and the 4x4 transform are rewritten with `fast.h`: four pixels in one
+word (Cortex-M33 DSP instructions; the same sums in C elsewhere). They, the coefficient reader and the CABAC table run from RAM.
