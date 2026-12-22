@@ -15,16 +15,17 @@ static void yth_reset(void){ memset(&yh,0,sizeof yh); }
 static int yth_post(char *buf,unsigned n,const char *path,const char *fields,int vision){
     char body[1024];
     int b=snprintf(body,sizeof body,"{%s\"contentCheckOk\":true,\"racyCheckOk\":true,\"context\":{\"client\":%s}}}",fields,
-        vision?"{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.03\",\"hl\":\"en\",\"gl\":\"US\",\"deviceMake\":\"Apple\","
+        vision==2?"{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"1.20240101.01.00\",\"hl\":\"en\""
+        :vision?"{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.03\",\"hl\":\"en\",\"gl\":\"US\",\"deviceMake\":\"Apple\","
                "\"deviceModel\":\"RealityDevice17,1\",\"osName\":\"visionOS\",\"osVersion\":\"26.6.1\",\"visitorData\":\"" YTH_VISITOR "\""
               :"{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.64.34\",\"hl\":\"en\",\"deviceMake\":\"Pico\",\"deviceModel\":\"A8110\","
                "\"osName\":\"Android\",\"osVersion\":\"10\",\"androidSdkVersion\":29");
     if(b<=0||(unsigned)b>=sizeof body)return 0;
     int r=snprintf(buf,n,"POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\n%s"
-        "Content-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",path,yth_host,
-        vision?"com.google.visionosyoutube/1.03 (RealityDevice17,1; U; CPU visionOS 26_6_1 like Mac OS X; en_US) gzip"
+        "Content-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",path,vision==2?"music.youtube.com":yth_host,
+        vision==2?"Mozilla/5.0":vision?"com.google.visionosyoutube/1.03 (RealityDevice17,1; U; CPU visionOS 26_6_1 like Mac OS X; en_US) gzip"
               :"com.google.android.apps.youtube.vr.pico/1.64.34 (Linux; U; Android 10; A8110 Build/5.13.7) gzip",
-        vision?"X-Goog-Visitor-Id: " YTH_VISITOR "\r\n":"",b,body);
+        vision==1?"X-Goog-Visitor-Id: " YTH_VISITOR "\r\n":"",b,body);
     return r>0&&(unsigned)r<n?r:0;
 }
 static int yth_line(void){ /* a finished head line: 0 = fine, -1 = not a 200 */

@@ -20,6 +20,8 @@ static char url[2400],host[128]; static const char *path; /* the address: first 
 #include "ytjson.h"
 #include "ytplayer.h"
 #include "ytsearch.h"
+#include "tracks.h"
+#include "pico/multicore.h"
 #include "hardware/watchdog.h"
 
 #define RING 24576u /* more than TCP_WND: only consumed bytes are acknowledged, so it cannot overflow */
@@ -33,6 +35,7 @@ _Static_assert(sizeof url==YTP_URL,"url buffer");
 static int resolving,yres; /* 1 asking /player for the address of video vid, 2 asking /search for query; yres: 1 got it, -1 failed */
 static char vid[12],query[100]; static int qpage;
 static char head[1536]; static unsigned hlen; static int body,tries;
+int is_music; char track_title[44],track_by[28],track_next[64];
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list (or picoos) */
@@ -133,6 +136,7 @@ void stream_poll(void){
     int n=(int)(rd-acked); /* negative: still reading what an earlier connection brought */
     if(n>0){if(pcb)altcp_recved(pcb,n); acked+=n;}
     if(over)return;
+    if(wr-rd>RING/2)heard=get_absolute_time(); /* a full ring stops the sender: silence then is not a dead link (a song takes it slowly) */
     if(body&&got>=total){over=1; drop(); __sev(); return;}
     if(pend||(pcb&&absolute_time_diff_us(heard,get_absolute_time())<3000000))return; /* no bytes for 3 s: the link is dead, open it again */
     static unsigned from; /* five tries in a row that bring nothing: give up */
@@ -213,6 +217,20 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
     if(yres!=1)end(yres<0?"YouTube said no":"no answer from YouTube");
     resolving=0; split(); printf("address found\n");
 }
+static void remember(void){ /* this video's words and the next one's link, from the list picoos saved */
+    const char *at=(const char*)IN_FLASH(RET_AT),*rows=at+FLASH_PAGE_SIZE; char len[12];
+    if(!memcmp(at,"RET2",4)&&memchr(rows,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE))
+        track_find(rows,vid,track_title,sizeof track_title,track_by,sizeof track_by,len,sizeof len,track_next,sizeof track_next);
+}
+void stream_next(void){
+    if(!track_next[0])return;
+    printf("\033]7777;snd;%s\007",track_next); sleep_ms(50); /* the computer's sound moves on too */
+    multicore_reset_core1(); /* flash is about to be written: nothing else may run from it */
+    static unsigned char page[FLASH_PAGE_SIZE]; memcpy(page,"URL1",4); strcpy((char*)page+4,track_next);
+    save_and_disable_interrupts();
+    flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); flash_range_program(URL_AT,page,sizeof page);
+    watchdog_hw->scratch[0]=PLAY_MAGIC; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
+}
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
     const unsigned char *net=IN_FLASH(NET_AT_OFF);
@@ -227,13 +245,15 @@ void stream_open(void){
     }else if(memcmp(IN_FLASH(URL_AT),"URL1",4)||strnlen(saved,sizeof url)>=sizeof url)end("no address");
     else strcpy(url,saved);
     uint32_t irq=save_and_disable_interrupts(); flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); restore_interrupts(irq); /* one try per `yt` */
-    static const char watch[]="https://www.youtube.com/watch?v="; /* no address yet: ask YouTube for it, here */
-    if(searching){resolving=2; strcpy(host,yth_host); path=yts_path;}
-    else if(!strncmp(url,watch,sizeof watch-1)){
-        if(strnlen(url+sizeof watch-1,12)<11)end("bad address");
-        memcpy(vid,url+sizeof watch-1,11); resolving=1;
+    static const char watch[]="https://www.youtube.com/watch?v=",song[]="https://music.youtube.com/watch?v="; /* no address yet: ask YouTube for it, here */
+    if(searching){resolving=2; strcpy(host,query[0]==2?"music.youtube.com":yth_host); path=yts_path;}
+    else if(!strncmp(url,watch,sizeof watch-1)||(is_music=!strncmp(url,song,sizeof song-1))){
+        const char *id=url+(is_music?sizeof song:sizeof watch)-1;
+        if(strnlen(id,12)<11)end("bad address");
+        memcpy(vid,id,11); resolving=1; remember();
         strcpy(host,yth_host); path=ytp_path;
     }else split();
+    if(is_music)low_power();
     lcd_bar(0,1,0); status("JOINING WI-FI");
     if(cyw43_arch_init())end("radio");
     cyw43_arch_enable_sta_mode();
@@ -244,12 +264,12 @@ void stream_open(void){
         if(bad)sleep_ms(1000);
     }
     if(bad)end("Wi-Fi");
-    cyw43_wifi_pm(&cyw43_state,CYW43_NONE_PM); status("FINDING VIDEO");
+    cyw43_wifi_pm(&cyw43_state,is_music?CYW43_PERFORMANCE_PM:CYW43_NONE_PM); /* the radio sleeps between a song's few bytes */ status("FINDING VIDEO");
 
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)end("TLS setup");
     lookup();
-    if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage); resolve(); status("FINDING VIDEO"); lookup();}
+    if(resolving){if(resolving==2)yts_start(searchrows,1200,qpage,query[0]==2); resolve(); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
     while(!body){stream_poll(); check_quit();} /* the handshake needs the most memory: do it before the decoder */

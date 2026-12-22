@@ -123,11 +123,52 @@ static void decode(void){
 }
 
 #define MAXW 320
-#define OSD_Y 212 /* the controls live in the 28 rows under this line; the picture stays above it */
-static int dw=320,dh=180,px0,py0; /* the picture on the screen: the video's own shape, as big as fits */
-static int hinted;
+static int dw=320,dh=180,px0,py0; /* the picture on the screen: the video's own shape, as big as fits it */
+static int hinted,osd_on,dirty,want_pause,dma_ch;
+#define C_WHITE 0xFFFF
+#define C_GREY 0xADF9
+#define C_DIM 0x7C72
+#define C_CYAN 0x073F
+#define C_TRACK 0x29E8
 static uint16_t line[2][MAXW*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[MAXW];
 static inline int c8(int v){return v<0?0:v>255?255:v;}
+/* The controls, as in the drawing: 7x7 icons, a bit a pixel, the left one highest. */
+static const uint8_t ic_play[7]={0x60,0x78,0x7E,0x7F,0x7E,0x78,0x60},ic_pause[7]={0x66,0x66,0x66,0x66,0x66,0x66,0x66},
+    ic_wait[7]={0x7F,0x22,0x14,0x08,0x14,0x22,0x7F},ic_next[7]={0x45,0x65,0x75,0x7F,0x75,0x65,0x45},ic_list[7]={0x7F,0,0,0x7F,0,0,0x7F},
+    ic_search[7]={0x38,0x44,0x44,0x44,0x38,0x06,0x03},ic_quit[7]={0x41,0x22,0x14,0x08,0x14,0x22,0x41};
+static int state,cover; /* 0 playing, 1 paused, 2 waiting; cover: a song, its square picture */
+static char now_text[12],len_text[12]; static int bar_w;
+static void put_rect(uint16_t *o,int sy,int x0,int w,int x,int y,int rw,int rh,int fg){
+    if(sy<y||sy>=y+rh)return;
+    for(int i=x-x0;i<x-x0+rw;i++)if(i>=0&&i<w)o[i]=__builtin_bswap16((uint16_t)fg);
+}
+static void put_text(uint16_t *o,int sy,int x0,int w,int x,int y,const char *t,int fg){
+    int r=sy-y; if(r<0||r>6)return;
+    for(;*t&&x<=314;t++,x+=6){
+        int c=(unsigned char)*t; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
+        for(int k=0;k<5;k++)if(g[k]>>r&1)put_rect(o,sy,x0,w,x+k,sy,1,1,fg);
+    }
+}
+static void put_icon(uint16_t *o,int sy,int x0,int w,int x,int y,const uint8_t *bits,int sc,int fg){
+    if(sy<y||sy>=y+7*sc)return;
+    for(int c=0;c<7;c++)if(bits[(sy-y)/sc]>>(6-c)&1)put_rect(o,sy,x0,w,x+c*sc,sy,sc,1,fg);
+}
+static int in_zone(int sy){ return sy>=(cover?176:208)||(!cover&&sy<30&&track_title[0]); }
+/* one screen row, pixels x0..x0+w-1: darkened under the controls, then the controls */
+static void __noinline overlay(uint16_t *o,int sy,int x0,int w){ /* in flash: RAM is what the decoder needs */
+    if(!osd_on||!in_zone(sy))return;
+    for(int i=0;i<w;i++)o[i]=__builtin_bswap16((uint16_t)((__builtin_bswap16(o[i])>>2)&0x39E7));
+    if(cover){put_text(o,sy,x0,w,8,182,track_title,C_WHITE); put_text(o,sy,x0,w,8,194,track_by,C_GREY);}
+    else{put_text(o,sy,x0,w,8,6,track_title,C_WHITE); put_text(o,sy,x0,w,8,18,track_by,C_GREY);}
+    put_rect(o,sy,x0,w,8,214,304,3,C_TRACK); put_rect(o,sy,x0,w,8,214,bar_w,3,C_CYAN);
+    put_text(o,sy,x0,w,8,227,now_text,C_WHITE); put_text(o,sy,x0,w,312-6*(int)strlen(len_text),227,len_text,C_GREY);
+    put_icon(o,sy,x0,w,56,223,state==0?ic_play:state==1?ic_pause:ic_wait,2,C_CYAN);
+    static const struct {int x; const uint8_t *icon; const char *key;} hint[]={{100,ic_next,"n"},{140,ic_list,"b"},{180,ic_search,"/"},{220,ic_quit,"q"}};
+    for(int i=0;i<4;i++){
+        if((i==0&&!track_next[0])||((i==1||i==2)&&!can_return))continue;
+        put_icon(o,sy,x0,w,hint[i].x,227,hint[i].icon,1,C_DIM); put_text(o,sy,x0,w,hint[i].x+10,227,hint[i].key,C_DIM);
+    }
+}
 static void __not_in_flash_func(show)(int dma){
     for(int y=0,b=0;y<dh;y+=2,b^=1){
         uint16_t *o=line[b];
@@ -138,6 +179,7 @@ static void __not_in_flash_func(show)(int dma){
                 int r=c8((l+tv_r[v])>>6),g=c8((l+tv_g[v]+tu_g[u])>>6),bl=c8((l+tu_b[u])>>6);
                 *o++=__builtin_bswap16((uint16_t)((r>>3)<<11|(g>>2)<<5|bl>>3));
             }
+            overlay(o-dw,py0+y+k,px0,dw);
         }
         dma_channel_wait_for_finish_blocking(dma);
         dma_channel_transfer_from_buffer_now(dma,line[b],dw*2*2);
@@ -145,7 +187,7 @@ static void __not_in_flash_func(show)(int dma){
 }
 static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
     uint8_t px[6*2*8*2*2]; /* on the stack: 384 bytes only while writing a letter */
-    for(;*t;t++,x+=6*sc){
+    for(;*t&&x+6*sc<=320;t++,x+=6*sc){
         int c=*t,w=6*sc,h=8*sc,n=0; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
         for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:0; px[n++]=on?fg&255:0;}
         uint8_t cc[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},rr[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
@@ -156,88 +198,113 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
 }
 void notice(const char *t){ /* no picture on the screen: one line, centred, big */
     char b[27]; int n=strlen(t); if(n>26)n=26; int pad=(26-n)/2;
-    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,112,2,b,0xFFE0);
-}
-void status(const char *t){ /* with a picture: right of the clock, 20 letters at most */
-    if(!hinted){notice(t); return;}
-    char b[21]; snprintf(b,sizeof b,"%-20s",t); text(196,214,1,b,0xFFE0);
+    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,112,2,b,C_WHITE);
 }
 static uint32_t stack1[2048];
-static void band(int y,int h,int w,int colour){ /* full rows of one colour */
-    uint8_t buf[640],col[4]={0,0,(w-1)>>8,(w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C;
+static void window(int x,int y,int w,int h){ /* then the pixels: CS stays low until the caller raises it */
+    uint8_t col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
+    lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
+    gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
+}
+static void frame(void){
+    window(px0,py0,dw,dh); show(dma_ch);
+    dma_channel_wait_for_finish_blocking(dma_ch); while(spi_is_busy(spi0)); gpio_put(CS,1);
+}
+static void paint_sides(void){ /* the controls' rows where there is no picture */
+    for(int sy=0;sy<240;sy++){
+        if(!in_zone(sy))continue;
+        uint16_t *o=line[0]; memset(o,0,640); overlay(o,sy,0,320);
+        if(sy<py0||sy>=py0+dh){window(0,sy,320,1); spi_write_blocking(spi0,(uint8_t*)o,640); gpio_put(CS,1);}
+        else if(px0){
+            window(0,sy,px0,1); spi_write_blocking(spi0,(uint8_t*)o,px0*2); gpio_put(CS,1);
+            window(px0+dw,sy,320-px0-dw,1); spi_write_blocking(spi0,(uint8_t*)(o+px0+dw),(320-px0-dw)*2); gpio_put(CS,1);
+        }
+    }
+}
+static void redraw(void){ if(full)frame(); paint_sides(); dirty=0; } /* a picture is only ours while `full` */
+static void rect(int x,int y,int w,int h,int colour){
+    uint8_t buf[640],col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C;
     for(int i=0;i<w;i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
     lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
     gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
     for(int r=0;r<h;r++)spi_write_blocking(spi0,buf,w*2);
     gpio_put(CS,1);
 }
-void lcd_bar(int done,int total,int colour){ /* progress under the picture; colour 0 = clear the screen */
+void lcd_bar(int done,int total,int colour){ /* loading and errors: a line at the bottom; colour 0 = clear the screen */
     int w=colour?(int)((long long)done*320/total):320,y=colour?226:0,h=colour?4:240;
-    if(w)band(y,h,w,colour);
+    if(w)rect(0,y,w,h,colour);
+}
+void status(const char *t){ /* loading: words; with a picture: the icon by the clock */
+    if(!hinted){notice(t); return;}
+    state=!*t?0:!strcmp(t,"PAUSED")?1:2; redraw();
 }
 void back_after_error(void){if(can_return)back_to_list(); back_to_os();}
 void back_to_os(void){
     watchdog_hw->scratch[0]=0; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
 }
 void check_quit(void){if(getchar_timeout_us(0)=='q')back_to_os();}
-/* The bar along the bottom: where we are in the video (white), or that the picture waits for data (yellow). */
 static uint64_t t0; static int stalled; static unsigned lastsec=~0u;
-static void bar(unsigned ms,int colour){
-    if(!totalms||ms>totalms){lcd_bar(1,1,colour); return;}
-    lcd_bar(1,1,0x2104); lcd_bar(ms?ms:1,totalms,colour);
-}
 static unsigned shown_ms(void){return (unsigned)(fdue*(uint64_t)frame_us/1000);}
-static void osd_open(void),hints(void);
+static void osd_open(void),osd_update(unsigned ms),leave_keys(int c);
 static void seek(int by){
     if(!segs)return;
     int at=(int)shown_ms()+by; if(at<0)at=0;
     unsigned i=0; while(i+1<segs&&(int)segms[i+1]<=at)i++;
-    osd_open(); bar(segms[i],0xFFE0); status("JUMPING"); stalled=1;
+    osd_open(); osd_update(segms[i]); status("JUMPING"); stalled=1;
     seekto=segoff[i]; seekms=segms[i]; full=0; __dmb(); want=1; __sev();
     while(!parked)stream_poll();
     stream_seek(seekto); full=0; t0=0; parked=0; __dmb(); want=0; __sev();
 }
 static void pause_play(void){
     uint64_t from=time_us_64();
-    printf("\033]7777;p\007"); osd_open(); hints(); status("PAUSED");
+    printf("\033]7777;p\007"); osd_open(); status("PAUSED");
     for(;;){
         stream_poll(); stream_idle();
         int c=getchar_timeout_us(0);
-        if(c=='q')back_to_os();
-        if(c=='b'&&can_return)back_to_list();
+        leave_keys(c);
         if(c==' '||c=='k')break;
     }
     if(t0)t0+=time_us_64()-from;
     status(""); osd_open();
 }
-static uint64_t osd_until; static int osd_on,hint_new=1; /* the controls show for 3 s after an action, then hide */
-static void hints(void){text(4,232,1,can_return?"space pause   arrows jump   b list   q quit":"space pause   arrows jump   q quit",0x8410);}
-static void osd_draw(void){ /* position / length, and the bar */
-    unsigned ms=shown_ms(),sec=ms/1000; char b[21],t[21]; lastsec=sec;
-    if(totalms)snprintf(t,sizeof t,"%u:%02u / %u:%02u",sec/60,sec%60,totalms/60000,totalms/1000%60);
-    else snprintf(t,sizeof t,"%u:%02u",sec/60,sec%60);
-    snprintf(b,sizeof b,"%-20s",t); text(4,214,1,b,0xFFFF);
-    bar(ms,0xFFFF);
+static uint64_t osd_until;
+static void clock_text(char *t,unsigned sec){
+    if(sec>=3600)snprintf(t,12,"%u:%02u:%02u",sec/3600,sec/60%60,sec%60); else snprintf(t,12,"%u:%02u",sec/60,sec%60);
 }
-static void osd_open(void){osd_on=1; osd_until=time_us_64()+3000000; osd_draw(); if(hint_new)hints();}
-static void clock_line(void){ /* once per picture: hide the controls when their time is up, else keep the clock */
+static void osd_update(unsigned ms){ /* the time, the length and the bar */
+    lastsec=ms/1000; dirty=1; clock_text(now_text,ms/1000);
+    len_text[0]=0; bar_w=0;
+    if(totalms){clock_text(len_text,totalms/1000); bar_w=ms>=totalms?304:(int)((long long)ms*304/totalms);}
+}
+static void osd_open(void){ osd_on=1; osd_until=time_us_64()+3000000; osd_update(shown_ms()); }
+static void clock_line(void){ /* once per picture: over a video the controls hide when their time is up; a song keeps them */
     if(!hinted){hinted=1; osd_open(); return;}
     if(!osd_on)return;
-    if(time_us_64()>osd_until){osd_on=0; hint_new=0; band(OSD_Y,28,320,0); return;}
-    if(shown_ms()/1000!=lastsec)osd_draw();
+    if(!cover&&time_us_64()>osd_until){osd_on=0; dirty=1; return;}
+    if(shown_ms()/1000!=lastsec)osd_update(shown_ms());
+}
+static void leave_keys(int c){ /* the keys that end the player */
+    if(c=='q')back_to_os();
+    if(c=='n')stream_next();
+    if(can_return&&c=='b')back_to_list();
+    if(can_return&&c=='/'){watchdog_hw->scratch[1]=RET_SEARCH; back_to_os();}
 }
 static void keys(void){ /* space pauses; left and right jump 10 s, down and up 60 s; q stops */
     int c=getchar_timeout_us(0),by=0;
     if(c<0)return;
-    if(c=='q')back_to_os();
-    if(c=='b'&&can_return)back_to_list();
-    if(c==' '||c=='k')pause_play();
+    leave_keys(c);
+    if(c==' '||c=='k')want_pause=1; /* paused once a picture is held, so it can be drawn again */
     if(c=='j')by=-10000; else if(c=='l')by=10000;
     if(c==27&&getchar_timeout_us(2000)=='['){
         int e=getchar_timeout_us(2000);
         by=e=='D'?-10000:e=='C'?10000:e=='B'?-60000:e=='A'?60000:0;
     }
     if(by)seek(by);
+}
+void low_power(void){ /* 96 MHz: the screen's wire still runs at 48 MHz */
+    set_sys_clock_khz(96000,true);
+    clock_configure(clk_peri,0,CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,clock_get_hz(clk_sys),clock_get_hz(clk_sys));
+    spi_set_baudrate(spi0,75000000);
 }
 int main(void){
     clock_configure(clk_peri,0,CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,clock_get_hz(clk_sys),clock_get_hz(clk_sys));
@@ -249,7 +316,7 @@ int main(void){
     sleep_ms(2500); /* let the Mac open USB first */
     can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
     stream_open();
-    int dma=dma_claim_unused_channel(true); dma_channel_config c=dma_channel_get_default_config(dma);
+    int dma=dma_ch=dma_claim_unused_channel(true); dma_channel_config c=dma_channel_get_default_config(dma);
     channel_config_set_transfer_data_size(&c,DMA_SIZE_8); channel_config_set_dreq(&c,spi_get_dreq(spi0,true));
     dma_channel_configure(dma,&c,&spi_get_hw(spi0)->dr,0,0,false);
     for(int i=0;i<256;i++){ty[i]=(i-16)*75+32; tv_r[i]=(i-128)*102; tv_g[i]=(i-128)*-52; tu_g[i]=(i-128)*-25; tu_b[i]=(i-128)*129;}
@@ -259,9 +326,9 @@ int main(void){
     for(;;){
         uint64_t waited=time_us_64();
         while(!full){
-            if(ended){printf("video ended\n"); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
+            if(ended){printf("video ended\n"); if(is_music)stream_next(); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
             stream_poll(); keys();
-            if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); bar(shown_ms(),0xFFE0); status("BUFFERING"); stalled=1;}
+            if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); status("BUFFERING"); stalled=1;}
         }
         uint64_t now=time_us_64(),at;
         if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
@@ -271,23 +338,25 @@ int main(void){
         static int pfw,pfh;
         if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
             pfw=fw; pfh=fh;
-            if((long)fw*OSD_Y>(long)fh*320){dw=320; dh=(int)((long)320*fh/fw);} else {dh=OSD_Y; dw=(int)((long)OSD_Y*fw/fh);}
+            cover=is_music&&fw==fh;
+            if((long)fw*240>(long)fh*320){dw=320; dh=(int)((long)320*fh/fw);} else {dh=240; dw=(int)((long)240*fw/fh);}
             dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>MAXW)dw=MAXW;
-            px0=(320-dw)/2; py0=(240-dh)/2; if(py0+dh>OSD_Y)py0=OSD_Y-dh;
+            px0=(320-dw)/2; py0=(240-dh)/2;
             for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
             lcd_bar(0,1,0); /* black round it; wipes the loading words */
+            osd_on=0; hinted=0;
         }
-        uint8_t col[4]={px0>>8,px0&255,(px0+dw-1)>>8,(px0+dw-1)&255},row[4]={py0>>8,py0&255,(py0+dh-1)>>8,(py0+dh-1)&255},wr=0x2C;
-        lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
-        gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
-        uint64_t a=time_us_64(); show(dma);
-        dma_channel_wait_for_finish_blocking(dma); while(spi_is_busy(spi0)); gpio_put(CS,1);
-        unsigned us=time_us_64()-a; total+=us; if(us>worst)worst=us;
+        clock_line();
+        if(!cover||dirty){ /* a cover does not move: only when the clock or the controls change */
+            uint64_t from=time_us_64(); frame();
+            unsigned us=time_us_64()-from; total+=us; if(us>worst)worst=us;
+        }
+        if(dirty){paint_sides(); dirty=0;}
+        if(want_pause){want_pause=0; pause_play();}
         static uint64_t told; /* twice a second, unseen: which moment is on the screen, for the computer's sound */
-        if(a-told>500000){told=a; printf("\033]7777;t;%u\007",(unsigned)(fdue*(uint64_t)frame_us/1000));}
+        uint64_t a=time_us_64(); if(a-told>500000){told=a; printf("\033]7777;t;%u\007",(unsigned)(fdue*(uint64_t)frame_us/1000));}
         full=0; __sev();
         if(stalled){stalled=0; status(""); osd_open();}
-        clock_line();
         keys();
         if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
         if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); mark=now;n=late=worst=total=0;}

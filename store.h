@@ -6,6 +6,11 @@
 #define PLAYER_AT 0x310000u   /* this player; picoos jumps to it */
 #define PLAY_MAGIC 0x79743d31u /* in watchdog scratch 0: start the player, not picoos */
 #define IN_FLASH(off) ((const unsigned char *)(XIP_BASE+(off)))
+extern int is_music; /* the address is a music.youtube.com one: sound first, the picture is the cover */
+extern char track_title[44],track_by[28],track_next[64]; /* from the saved list; empty for a link typed by hand */
+#define RET_SEARCH 0x79743d32u /* in watchdog scratch 1: picoos asks for a new search */
+void stream_next(void);          /* restart the player on the next row of the list; returns if there is none */
+void low_power(void);            /* a slower clock: all the cover needs */
 void stream_open(void);          /* core 0: join, ask for the video, return at its first byte */
 void stream_poll(void);          /* core 0: keep the network moving */
 extern unsigned stream_reconnects; /* how many times the connection was opened again */
