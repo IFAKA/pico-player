@@ -551,7 +551,8 @@ void stream_open(void){
     else strcpy(url,saved);
     uint32_t irq=save_and_disable_interrupts(); flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); restore_interrupts(irq); /* one try per `yt` */
     static const char watch[]="https://www.youtube.com/watch?v=",song[]="https://music.youtube.com/watch?v="; /* no address yet: ask YouTube for it, here */
-    if(searching){resolving=2; strcpy(host,query[0]==2?"music.youtube.com":yth_host); path=yts_path_for(query);}
+    if(grid_only){}
+    else if(searching){resolving=2; strcpy(host,query[0]==2?"music.youtube.com":yth_host); path=yts_path_for(query);}
     else if(!strncmp(url,watch,sizeof watch-1)||(is_music=!strncmp(url,song,sizeof song-1))){
         const char *id=url+(is_music?sizeof song:sizeof watch)-1;
         if(strnlen(id,12)<11)end("bad address");
