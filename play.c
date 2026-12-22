@@ -63,8 +63,8 @@ static int put(const void *p,unsigned n);
 static void keep(void);
 #include "demux.h"
 /* One NAL unit is held until the next picture starts: only then is it known how many B pictures show before it. */
-#define NAL_MAX 14336
-static unsigned char nal[NAL_MAX]; static unsigned len,seen,after; static int fresh,left_out; static iv_obj_t *dec;
+#define NAL_MAX 18432 /* the biggest seen at 144p is 16350 */
+static unsigned char nal[NAL_MAX+8] __attribute__((aligned(4))); /* the decoder works in it, and needs 8 more */ static unsigned len,seen,after; static int fresh,left_out; static iv_obj_t *dec;
 static void emit(void){
     if(!len)return;
     int type=nal[4]&31;
@@ -86,7 +86,7 @@ static int put(const void *src,unsigned n){
         if(left_out)after++; else{emit(); memcpy(nal,start4,4); len=4;}
     }
     if(left_out)return 1;
-    if(len+n>NAL_MAX){printf("picture too big\n"); return 0;}
+    if(len+n>NAL_MAX){printf("picture too big, left out\n"); len=0; left_out=1; after++; return 1;} /* a glitch until the next whole picture, but it plays on */
     memcpy(nal+len,s,n); len+=n; return 1;
 }
 static void keep(void){}

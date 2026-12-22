@@ -1766,12 +1766,6 @@ WORD32 ih264d_allocate_static_bufs(iv_obj_t **dec_hdl, void *pv_api_ip, void *pv
     ps_dec->pv_scratch_sps_pps = pv_buf;
 
 
-    ps_dec->u4_static_bits_buf_size = 8000;
-    pv_buf = pf_aligned_alloc(pv_mem_ctxt, 128,
-                              ps_dec->u4_static_bits_buf_size + EXTRA_BS_OFFSET);
-    RETURN_IF((NULL == pv_buf), IV_FAIL);
-    memset(pv_buf, 0, ps_dec->u4_static_bits_buf_size + EXTRA_BS_OFFSET);
-    ps_dec->pu1_bits_buf_static = pv_buf;
 
 
     size = ((TOTAL_LIST_ENTRIES + PAD_MAP_IDX_POC)
@@ -2549,43 +2543,11 @@ WORD32 ih264d_video_decode(iv_obj_t *dec_hdl, void *pv_api_ip, void *pv_api_op)
 
     do
     {
-        WORD32 buf_size;
-
         pu1_buf = (UWORD8*)ps_dec_ip->pv_stream_buffer
                         + ps_dec_op->u4_num_bytes_consumed;
 
         u4_max_ofst = ps_dec_ip->u4_num_Bytes
                         - ps_dec_op->u4_num_bytes_consumed;
-
-        /* If dynamic bitstream buffer is not allocated and
-         * header decode is done, then allocate dynamic bitstream buffer
-         */
-        if((NULL == ps_dec->pu1_bits_buf_dynamic) &&
-           (ps_dec->i4_header_decoded & 1))
-        {
-            WORD32 size;
-
-            void *pv_buf;
-            void *pv_mem_ctxt = ps_dec->pv_mem_ctxt;
-            size = MAX(14000, ps_dec->u2_pic_wd * ps_dec->u2_pic_ht / 4);
-            pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128,
-                                              size + EXTRA_BS_OFFSET);
-            RETURN_IF((NULL == pv_buf), IV_FAIL);
-            memset(pv_buf, 0, size + EXTRA_BS_OFFSET);
-            ps_dec->pu1_bits_buf_dynamic = pv_buf;
-            ps_dec->u4_dynamic_bits_buf_size = size;
-        }
-
-        if(ps_dec->pu1_bits_buf_dynamic)
-        {
-            pu1_bitstrm_buf = ps_dec->pu1_bits_buf_dynamic;
-            buf_size = ps_dec->u4_dynamic_bits_buf_size;
-        }
-        else
-        {
-            pu1_bitstrm_buf = ps_dec->pu1_bits_buf_static;
-            buf_size = ps_dec->u4_static_bits_buf_size;
-        }
 
         u4_next_is_aud = 0;
 
@@ -2595,23 +2557,15 @@ WORD32 ih264d_video_decode(iv_obj_t *dec_hdl, void *pv_api_ip, void *pv_api_op)
 
         if(buflen == -1)
             buflen = 0;
-        /* Ignore bytes beyond the allocated size of intermediate buffer */
-        /* Since 8 bytes are read ahead, ensure 8 bytes are free at the
-        end of the buffer, which will be memset to 0 after emulation prevention */
-        buflen = MIN(buflen, buf_size - 8);
-
         bytes_consumed = buflen + u4_length_of_start_code;
         ps_dec_op->u4_num_bytes_consumed += bytes_consumed;
 
         if(buflen)
         {
-            memcpy(pu1_bitstrm_buf, pu1_buf + u4_length_of_start_code,
-                   buflen);
-            /* Decoder may read extra 8 bytes near end of the frame */
-            if((buflen + 8) < buf_size)
-            {
-                memset(pu1_bitstrm_buf + buflen, 0, 8);
-            }
+            /* read in place: the caller's buffer starts on a word, has a 4-byte start code, holds one
+               NAL unit and has 8 spare bytes after it; its content is lost */
+            pu1_bitstrm_buf = pu1_buf + u4_length_of_start_code;
+            memset(pu1_bitstrm_buf + buflen, 0, 8);
             u4_first_start_code_found = 1;
 
         }
