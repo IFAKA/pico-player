@@ -13,6 +13,7 @@
 #include "lwip/altcp_tls.h"
 #include "altcp_tls_mbedtls_structs.h"
 #include "mbedtls/ssl.h"
+#include "wifi_fast.h"
 #include "store.h"
 #include "root_ca.h"
 static char url[2400],host[128]; static const char *path; /* the address: first the video's page, then where its bytes are */
@@ -134,6 +135,16 @@ static void start(void){ /* ask for everything from byte `got` on */
     if(altcp_connect(pcb,&ip,443,connected))end("connect");
 }
 static void split(void),lookup(void);
+static int join(const char *ssid,const char *pass,int ms){ /* 0 = up. The first try after the start is the fast one */
+    if(wifi_fast_join(ssid,pass))return 1;
+    absolute_time_t until=make_timeout_time_ms(ms); int link;
+    while((link=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA))!=CYW43_LINK_UP){
+        if(link==CYW43_LINK_BADAUTH||link==CYW43_LINK_FAIL||time_reached(until))return 1;
+        if(link==CYW43_LINK_NONET&&wifi_fast_join(ssid,pass))return 1; /* not seen: a full search, until the time is up */
+        cyw43_arch_poll(); sleep_ms(1);
+    }
+    return 0;
+}
 static int rejoin(void){ /* 1 = the Wi-Fi was lost, and joining it again is on its way */
     int link=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA);
     if(link==CYW43_LINK_UP)return 0;
@@ -399,12 +410,14 @@ void stream_open(void){
     if(cyw43_arch_init())end("radio");
     cyw43_arch_enable_sta_mode();
     printf("joining %s\n",ssid);
+    uint32_t join_from=to_ms_since_boot(get_absolute_time());
     int bad=1; /* right after the reboot the router may still hold the old link: a failed join is tried again */
     for(int i=0;i<4&&bad;i++){
-        bad=cyw43_arch_wifi_connect_timeout_ms(ssid,pass[0]?pass:NULL,pass[0]?CYW43_AUTH_WPA2_MIXED_PSK:CYW43_AUTH_OPEN,15000);
+        bad=join(ssid,pass,15000);
         if(bad)sleep_ms(1000);
     }
     if(bad)end("Wi-Fi");
+    printf("wifi up in %u ms\n",(unsigned)(to_ms_since_boot(get_absolute_time())-join_from));
     cyw43_wifi_pm(&cyw43_state,is_music?CYW43_PERFORMANCE_PM:CYW43_NONE_PM); /* the radio sleeps between a song's few bytes */ status("FINDING VIDEO");
 
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);

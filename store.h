@@ -6,6 +6,7 @@
 #define ALL_SIZE 0x3000u
 #define RET_MAGIC 0x79743d33u /* in watchdog scratch 1: picoos shows that list again */
 #define NET_AT_OFF 0x300000u /* written by picoos */
+/* 0x30F000: the last router, channel and address (wifi_fast.h, the same file in all three) */
 #define PLAYER_AT 0x310000u   /* this player; picoos jumps to it */
 #define PLAY_MAGIC 0x79743d31u /* in watchdog scratch 0: start the player, not picoos */
 #define IN_FLASH(off) ((const unsigned char *)(XIP_BASE+(off)))
