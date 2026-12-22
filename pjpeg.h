@@ -8,7 +8,7 @@
 #include <string.h>
 #include <math.h>
 #pragma GCC push_options
-#pragma GCC optimize ("O3") /* the rest of its file is built small */
+#pragma GCC optimize ("O3","no-ipa-cp-clone") /* the rest of its file is built small; one copy of each */
 typedef struct {uint16_t fast[512]; int32_t maxcode[18]; int delta[17]; uint8_t sym[256],ok;} pj_huff;
 typedef struct {int id,h,v,q,dc,ac,pred,bw,bh,off,sx;} pj_comp; /* bw,bh: blocks the picture needs; sx: blocks a row, with the padding */
 typedef struct {uint32_t at,bits; int16_t pred[3]; uint16_t eobrun;} pj_mark; /* at: offset in the file, bits left over << 24 */
@@ -263,9 +263,12 @@ static void pj_idct(pj_t *j,const int16_t *c,const uint16_t *q,uint8_t *out,int 
         out[y*stride+x]=s<0?0:s>255?255:(uint8_t)s;
     }
 }
-/* Columns x0..x0+w-1 of rows y0..y0+h-1 of the picture at 1/den (den 1 2 4 8), one row at a time to `row` as RGB565,
- * top to bottom. 1 = done, 0 = not a picture it reads, -1 = the arena is too small for it. */
-static int pj_draw(const uint8_t *d,unsigned n,pj_idx *idx,int den,int x0,int y0,int w,int h,void *arena,unsigned cap,void (*row)(void*,int,const uint16_t*),void *user){
+typedef void pj_rowfn(void *user,int y,const uint16_t *p);
+/* a row as the file has it: y[x], cb[(off+x)>>hb], cr[(off+x)>>hr]; cb and cr are 0 for a grey picture */
+typedef void pj_yccfn(void *user,int y,const uint8_t *yy,const uint8_t *cb,int hb,const uint8_t *cr,int hr,int off);
+/* Columns x0..x0+w-1 of rows y0..y0+h-1 of the picture at 1/den (den 1 2 4 8), one row at a time, top to bottom: to
+ * `row` as RGB565, or to `ycc` if there is one. 1 = done, 0 = not a picture it reads, -1 = the arena is too small. */
+__attribute__((noinline)) static int pj_run(const uint8_t *d,unsigned n,pj_idx *idx,int den,int x0,int y0,int w,int h,void *arena,unsigned cap,pj_rowfn *row,pj_yccfn *ycc,void *user){
     pj_t *j=arena; if(cap<sizeof *j)return -1;
     memset(j,0,sizeof *j); if(!pj_parse(j,d,n,0))return 0;
     int k=8/den; j->k=k; j->den=den; j->idx=idx;
@@ -311,6 +314,10 @@ static int pj_draw(const uint8_t *d,unsigned n,pj_idx *idx,int den,int x0,int y0
             int ry=y-my*mh,rx=x0-mx0*mw;
             const uint8_t *src[3]; int half[3]={0,0,0};
             for(int i=0;i<j->nc;i++){src[i]=plane[i]+ry*j->c[i].v/j->vmax*pw[i]; half[i]=j->c[i].h<j->hmax;}
+            if(ycc){
+                int grey=j->nc!=3;
+                ycc(user,y,src[0]+rx,grey?0:src[1],half[1],grey?0:src[2],half[2],rx); continue;
+            }
             for(int x=0;x<w;x++){
                 int Y=src[0][(rx+x)>>half[0]],r=Y,g=Y,b=Y;
                 if(j->nc==3){
@@ -324,5 +331,11 @@ static int pj_draw(const uint8_t *d,unsigned n,pj_idx *idx,int den,int x0,int y0
         }
     }
     return 1;
+}
+static int pj_draw(const uint8_t *d,unsigned n,pj_idx *idx,int den,int x0,int y0,int w,int h,void *arena,unsigned cap,pj_rowfn *row,void *user){
+    return pj_run(d,n,idx,den,x0,y0,w,h,arena,cap,row,0,user);
+}
+static int pj_draw_ycc(const uint8_t *d,unsigned n,pj_idx *idx,int den,int x0,int y0,int w,int h,void *arena,unsigned cap,pj_yccfn *ycc,void *user){
+    return pj_run(d,n,idx,den,x0,y0,w,h,arena,cap,0,ycc,user);
 }
 #pragma GCC pop_options

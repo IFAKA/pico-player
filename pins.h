@@ -123,12 +123,38 @@ static void cell_pic(int i,int at){ /* the middle of picture `at` in cell i */
     rect(cellx(i),celly(i),CW,CH,0);
     pj_draw(file,file_len,IDX,den,(ow-v.w)/2,v.sy,v.w,ch,pictures,ARENA,cell_row,0);
 }
+/* A new view is made off the screen, so the old one stays until all of it is there: brightness for every dot, colour
+ * for every 2x2 (as the file has it), at the start of pictures. The decoder gets what is left. */
+#define FRAME (320u*240u*3u/2u)
+#define FY pictures
+#define FCB (pictures+320*240)
+#define FCR (pictures+320*240+160*120)
 /* one row of the decoded picture: every screen row that comes from it */
-static void view_row(void *u,int y,const uint16_t *p){
+static void view_row(void *u,int y,const uint8_t *yy,const uint8_t *cb,int hb,const uint8_t *cr,int hr,int off){
     cyw43_arch_poll(); /* the radio is only served when asked */
     for(;v.next<v.h&&(v.vy+v.next)*v.oh/v.th<=y;v.next++){
-        for(int i=0;i<v.w;i++)pline[i]=p[(v.vx+i)*v.ow/v.tw-v.sx];
-        pin_push(v.x,v.y+v.next,v.w);
+        uint8_t *to=FY+v.next*320;
+        for(int i=0;i<v.w;i++){
+            int x=(v.vx+i)*v.ow/v.tw-v.sx; to[i]=yy[x];
+            if(!((i|v.next)&1)){
+                int at=v.next/2*160+i/2;
+                FCB[at]=cb?cb[(off+x)>>hb]:128; FCR[at]=cr?cr[(off+x)>>hr]:128;
+            }
+        }
+    }
+}
+static void view_show(void){ /* the frame, to the screen */
+    if(v.x){rect(0,0,v.x,240,0); rect(v.x+v.w,0,320-v.x-v.w,240,0);}
+    if(v.y){rect(0,0,320,v.y,0); rect(0,v.y+v.h,320,240-v.y-v.h,0);}
+    for(int y=0;y<v.h;y++){
+        const uint8_t *yy=FY+y*320,*cb=FCB+y/2*160,*cr=FCR+y/2*160;
+        for(int x=0;x<v.w;x++){
+            int Y=yy[x],b=cb[x/2]-128,c=cr[x/2]-128;
+            int r=Y+((91881*c)>>16),g=Y-((22554*b+46802*c)>>16); b=Y+((116130*b)>>16);
+            r=r<0?0:r>255?255:r; g=g<0?0:g>255?255:g; b=b<0?0:b>255?255:b;
+            pline[x]=(uint16_t)((r&0xF8)<<8|(g&0xFC)<<3|b>>3);
+        }
+        pin_push(v.x,v.y+y,v.w);
     }
 }
 static int view_draw(int w,int h,int tw,int cx,int cy){ /* the picture tw wide, (cx,cy) thousandths of it in the middle */
@@ -144,10 +170,9 @@ static int view_draw(int w,int h,int tw,int cx,int cy){ /* the picture tw wide, 
     v.x=(320-v.w)/2; v.y=(240-v.h)/2; v.next=0;
     v.sx=v.vx*v.ow/v.tw; v.sy=v.vy*v.oh/v.th;
     int sw=(v.vx+v.w-1)*v.ow/v.tw-v.sx+1,sh=(v.vy+v.h-1)*v.oh/v.th-v.sy+1;
-    if(v.x){rect(0,0,v.x,240,0); rect(v.x+v.w,0,320-v.x-v.w,240,0);}
-    if(v.y){rect(0,0,320,v.y,0); rect(0,v.y+v.h,320,240-v.y-v.h,0);}
     uint32_t from=time_us_32();
-    int r=pj_draw(file,file_len,IDX,den,v.sx,v.sy,sw,sh,pictures,ARENA,view_row,0);
+    int r=pj_draw_ycc(file,file_len,IDX,den,v.sx,v.sy,sw,sh,pictures+FRAME,ARENA-FRAME,view_row,0);
+    if(r==1)view_show();
     printf("pins: %d px wide drawn in %u ms\n",tw,(unsigned)((time_us_32()-from)/1000));
     return r;
 }
@@ -160,7 +185,7 @@ static int view(int at){
         for(;s<3&&!got;s++){ /* the biggest that can be read */
             if(!pin_fetch(at,sizes[s])||!pj_size(file,file_len,pictures,ARENA,&w,&h)||pj_index(file,file_len,pictures,ARENA,IDX,IDX_CAP)!=1)continue;
             int fit=w*240>h*320?320:w*240/h;
-            lcd_bar(0,1,0); got=view_draw(w,h,fit,500,500)==1;
+            got=view_draw(w,h,fit,500,500)==1;
         }
         int fit=got&&w*240<=h*320?w*240/h:320,widths[5],n=1,z=0,cx=500,cy=500;
         widths[0]=fit;
