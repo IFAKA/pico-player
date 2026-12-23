@@ -169,9 +169,10 @@ static int view_decode(int x0,int y0,int x1,int y1){
 /* One step towards (tx,ty), along one side: what stays is moved in the frame, only the new strip is decoded. All
  * positions are even, so the colours (one for 2x2) move with their dots. */
 #define STEP 16
+#define SIDE_STEP 32 /* a tall strip costs as much to read at 16 dots as at 32 */
 static int view_slide(int tx,int ty){
     int dx=tx-v.vx,dy=dx?0:ty-v.vy;
-    dx=dx>STEP?STEP:dx<-STEP?-STEP:dx; dy=dy>STEP?STEP:dy<-STEP?-STEP:dy;
+    dx=dx>SIDE_STEP?SIDE_STEP:dx<-SIDE_STEP?-SIDE_STEP:dx; dy=dy>STEP?STEP:dy<-STEP?-STEP:dy;
     int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
     for(int y=0;ax&&y<v.h;y++){
         uint8_t *p=FY+y*320; memmove(p+(dx<0?ax:0),p+(dx>0?ax:0),v.w-ax);
@@ -236,9 +237,9 @@ static int view(int at){
             if((c=='f'||c=='+'||c=='=')&&z+1<n){z++; redraw=1;}
             else if((c=='d'||c=='-')&&z){z--; redraw=1;}
             else if(c=='0'&&(z||cx!=500||cy!=500)){z=0; cx=cy=500; redraw=1;}
-            else if(c=='h'||c=='l'||c=='j'||c=='k'){ /* 80 dots further than what is shown */
+            else if(c=='h'||c=='l'||c=='j'||c=='k'){ /* 32 dots further than what is shown */
                 int across=c=='h'||c=='l',end=(across?v.tw-v.w:v.th-v.h)&~1;
-                int to=(across?v.vx:v.vy)+(c=='h'||c=='k'?-80:80);
+                int to=(across?v.vx:v.vy)+(c=='h'||c=='k'?-32:32);
                 to=to<0?0:to>end?end:to;
                 if(across){tx=to; ty=v.vy;}else{ty=to; tx=v.vx;}
             }
