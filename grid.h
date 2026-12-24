@@ -236,13 +236,11 @@ static void run_at(int x,int y,int w){ rect(x,y,w,3,0x4208); run_x=x; run_y=y; r
  * the middle column, so the pictures of the other two can come in beside it. status() writes in it. */
 #define BX (LCD_W/2-52)
 #define BY (LCD_H/2-41)
-static const char *wait_word; static int wait_hint;
 static void wait_line(int y,const char *s){ char b[18]; int n=strlen(s),l=(16-n)/2; snprintf(b,sizeof b,"%*s%-*s",l,"",16-l,s); text(BX+4+(n&1)*3,y,1,b,C_WHITE); }
-void wait_say(const char *a,const char *b){ wait_word=a; wait_hint=*b; wait_line(BY+9,a); wait_line(BY+21,b); }
+void wait_say(const char *a,const char *b){ wait_line(BY+9,a); wait_line(BY+21,b); }
 void wait_box(void){
     load_end(); rect(BX,BY,104,48,C_GREY); rect(BX+1,BY+1,102,46,0); run_at(BX+8,BY+37,88); waiting=1;
 }
-void wait_tick(void){ if(waiting&&wait_hint&&!kb_asleep())wait_say(wait_word,""); } /* the key was pressed */
 void grid_wait(const char *rows){ /* rows: the list that is saved, 0 = not known yet */
     load_end(); lcd_bar(0,1,0); kept=0; dimmed=1;
     for(int i=0;i<9;i++)cell_show(rows,i);

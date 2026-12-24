@@ -8,8 +8,9 @@
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "bt_pico.h" /* picoos's */
+#include "gap.h"
+#include "plat.h"
 int pico_radio_on(void){static int on; if(!on&&!cyw43_arch_init()){cyw43_arch_enable_sta_mode(); on=1;} return on;}
-static void keyboard_on(void){bt_boot();} /* a key on the keyboard of `bt` connects it. Calling it from here keeps the Wi-Fi from joining: one radio */
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "lwip/dns.h"
@@ -19,6 +20,20 @@ static void keyboard_on(void){bt_boot();} /* a key on the keyboard of `bt` conne
 #include "wifi_fast.h"
 #include "store.h"
 #include "root_ca.h"
+/* The keyboard of `bt`: the Pico connects it by itself. One radio: while it calls (2.56 s at most), Wi-Fi gets nothing through,
+ * and what was lost takes long to come again. So it calls before Wi-Fi joins, and later only while nothing is loading. */
+static void keyboard_call(void){
+    static absolute_time_t again; int s=plat_bt_now();
+    if(s==PLAT_BT_JOINING)again=make_timeout_time_ms(1500);
+    else if((s==PLAT_BT_WAITING||s==PLAT_BT_FAILED)&&time_reached(again))plat_bt_start(0);
+}
+static void keyboard_on(void){
+    uint32_t from=time_us_32(); int s;
+    bt_boot(); if(!kb_asleep())return;
+    status("CONNECTING KEYBOARD"); gap_set_page_timeout(0x1000); keyboard_call();
+    while((s=plat_bt_now())==PLAT_BT_JOINING&&time_us_32()-from<5000000){cyw43_arch_poll(); sleep_ms(2);}
+    printf("keyboard %s in %u ms\n",s==PLAT_BT_UP?"up":"silent",(unsigned)(time_us_32()-from)/1000);
+}
 static char url[2400],host[128]; static const char *path; /* the address: first the video's page, then where its bytes are */
 #define YTP_BUF url
 #include "ythttp.h"
@@ -257,7 +272,6 @@ void stream_search(void){ /* key / : the search box, with a list to go back to *
     restart("SRC1",is_music?"1\x02":"1",is_music?2:1);
 }
 static void loading_keys(void){ /* q stops; Esc drops what is loading: the words again, or back to the list */
-    wait_tick();
     if(pinning)return; /* pins.h reads the keys; what is typed while loading waits */
     int c=getchar_timeout_us(0);
     if(c=='q')back_to_os();
@@ -493,7 +507,7 @@ static int key(void){ /* one key; arrows come back as 'h' 'j' 'k' 'l', Esc as 27
 }
 static int kb_skip; /* a key came over USB while the Bluetooth keyboard slept: it is not needed */
 static absolute_time_t hush;
-static int woke(int *c){ /* a grid that waits for the keyboard: 1 = use it now. The key that woke the keyboard chooses nothing */
+static int woke(int *c){ /* a grid that waits for the keyboard: 1 = use it now. A key that woke the keyboard chooses nothing */
     if(!kb_asleep()){hush=make_timeout_time_ms(300); *c=-1; return 1;}
     return *c>=0?(kb_skip=1):0;
 }
@@ -504,7 +518,7 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
         int n=rows?grid_draw(rows,qpage):0,sel=0,next=0,pick=-1,step=0,asleep=kb_asleep()&&!kb_skip;
         if(!n){ if(!qpage)end("nothing found"); qpage--; status("NOTHING MORE"); search_page(); continue; }
         stream_reconnects=0;
-        if(asleep)wait_say("PRESS A KEY","ON YOUR KEYBOARD"); else grid_wake(rows,qpage);
+        if(asleep)wait_say("KEYBOARD IS OFF","OR ASLEEP"); else grid_wake(rows,qpage);
         while(pick<0&&!step){
             cyw43_arch_poll();
             int c=key(),to=sel;
@@ -527,7 +541,7 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
                     if(grid_link(rows,next,link,sizeof link)&&(id=strstr(link,"v="))&&(len=picture(id+2,"default")))grid_pic(next,ring,len);
                     next++;
                 }else if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)!=CYW43_LINK_UP){rejoin(); sleep_ms(1000);}
-                else sleep_ms(2);
+                else{if(asleep)keyboard_call(); sleep_ms(2);}
             }
         }
         if(step){qpage+=step; grid_wait(0); status("SEARCHING"); search_page(); continue;}
@@ -588,7 +602,8 @@ void stream_open(void){
         sleep_ms(100);
     }
     if(!pico_radio_on())end("radio");
-    keyboard_on();
+    if(asks){if(songs)list_wait(); else grid_wait(0);}
+    keyboard_on(); if(!asks)status("JOINING WI-FI");
     int started=asks&&!wifi_fast_join(ssid,pass);
     if(asks){ask_words(from_list); if(songs)list_wait(); else grid_wait(0); status("JOINING WI-FI");}
     printf("joining %s\n",ssid);

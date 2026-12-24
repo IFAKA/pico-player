@@ -300,7 +300,10 @@ void lcd_bar(int done,int total,int colour){ /* loading and errors: a line at th
 }
 void status(const char *t){ /* loading: words; with a picture: the icon by the clock */
     if(!hinted){
-        if(waiting)wait_say(t,strcmp(t,"JOINING WI-FI")&&kb_asleep()?"PRESS A KEY":"");
+        if(waiting){ /* 16 letters a line */
+            char a[17]; const char *b=strlen(t)>16?strchr(t,' '):0;
+            snprintf(a,sizeof a,"%.*s",b?(int)(b-t):16,t); wait_say(a,b?b+1:"");
+        }
         else if(loading)load_say(t);
         else notice(t);
         return;

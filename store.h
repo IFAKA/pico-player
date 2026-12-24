@@ -25,7 +25,7 @@ void stream_grid(void); /* restart into the video grid, if the saved list is one
 int grid_draw(const char *rows,int page),grid_link(const char *rows,int i,char *out,unsigned cap);
 void grid_mark(const char *rows,int old,int sel,int page),grid_pic(int i,const unsigned char *jpg,unsigned n);
 int kb_asleep(void);             /* there is a Bluetooth keyboard, and it is not connected */
-void grid_wait(const char *rows),grid_wake(const char *rows,int page),list_wait(void),wait_box(void),wait_tick(void);
+void grid_wait(const char *rows),grid_wake(const char *rows,int page),list_wait(void),wait_box(void);
 void wait_say(const char *a,const char *b),load_say(const char *t);
 void load_start(const char *title,int cell),load_step(int to),load_end(void);
 int loading_screen(void);        /* restart into the search box */

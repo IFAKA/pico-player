@@ -265,10 +265,10 @@ static void pins_wait(void){ load_end(); lcd_bar(0,1,0); for(int i=0;i<6;i++)rec
 static void pins_run(const char *ssid,const char *pass){ /* never returns */
     static char words[sizeof query];
     pinning=1; net_name=ssid; net_pass=pass; strcpy(words,query+1);
-    if(words[0]){pins_wait(); status("JOINING WI-FI");}
+    pins_wait(); status("JOINING WI-FI");
     file=malloc(FILE_MAX); if(!file)pins_fail("memory"); /* before Wi-Fi breaks the memory into pieces */
     if(!pico_radio_on())pins_fail("radio");
-    keyboard_on();
+    keyboard_on(); status("JOINING WI-FI");
     int started=!words[0]&&!wifi_fast_join(ssid,pass),bad=1;
     if(!words[0]){ ask_words(0); strcpy(words,query+1); pins_wait(); status("JOINING WI-FI"); }
     for(int i=0;i<4&&bad;i++){bad=join(ssid,pass,15000,started&&!i); if(bad)sleep_ms(1000);}
@@ -282,7 +282,7 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
         printf("pins: %d for %s\n",npins,words);
         if(!npins)pins_fail("nothing found");
         int sel=0,page=0,drawn=0,again=0,asleep=kb_asleep()&&!kb_skip,held=-1; unsigned done=0;
-        if(asleep)wait_say("PRESS A KEY","ON YOUR KEYBOARD"); else load_end();
+        if(asleep)wait_say("KEYBOARD IS OFF","OR ASLEEP"); else load_end();
         while(!again){
             int first=page*6,n=npins-first<6?npins-first:6;
             if(!drawn&&!asleep){ /* what came in beside the waiting box stays */
@@ -312,7 +312,7 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
             if(pick>=0){ int at=view(first+pick); page=at/6; sel=at%6; drawn=0; done=0; continue; }
             if(c<0){ /* no key waiting: the next picture */
                 int i=0; while(i<n&&(done>>i&1||(asleep&&i%3==1)))i++; /* the box is over the middle column */
-                if(i<n){cell_pic(i,first+i); done|=1u<<i;}else sleep_ms(2);
+                if(i<n){cell_pic(i,first+i); done|=1u<<i;}else{if(asleep)keyboard_call(); sleep_ms(2);}
             }
         }
     }
