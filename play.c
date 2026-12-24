@@ -18,6 +18,7 @@
 #include "picoapp.h"
 #include <string.h>
 #include "store.h"
+#include "bt_pico.h" /* picoos's */
 #include "font5x7.h"
 #include "pico/stdio_usb.h"
 extern volatile int want;
@@ -302,6 +303,7 @@ void status(const char *t){ /* loading: words; with a picture: the icon by the c
 }
 void back_after_error(void){if(can_return)back_to_list(); back_to_os();}
 void back_to_os(void){
+    if(get_core_num()==0)bt_bye(); /* the decoder fails on core 1: the radio is not its own */
     watchdog_hw->scratch[0]=0; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
 }
 void check_quit(void){if(getchar_timeout_us(0)=='q')back_to_os();}

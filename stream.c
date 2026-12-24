@@ -7,6 +7,9 @@
 #include <malloc.h>
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
+#include "bt_pico.h" /* picoos's */
+int pico_radio_on(void){static int on; if(!on&&!cyw43_arch_init()){cyw43_arch_enable_sta_mode(); on=1;} return on;}
+static void keyboard_on(void){bt_boot();} /* a key on the keyboard of `bt` connects it. Calling it from here keeps the Wi-Fi from joining: one radio */
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "lwip/dns.h"
@@ -244,6 +247,7 @@ static void save_list(void){ /* what picoos shows again: "RET2", the page digit,
 #define GO_ON_MAGIC 0x676f6f6eu /* in watchdog scratch 3: after this search, play its first song */
 static void restart(const char *what,const char *text,unsigned n){ /* `what` + text for the next start of the player */
     multicore_reset_core1(); /* flash is about to be written: nothing else may run from it */
+    bt_bye();
     static unsigned char page[FLASH_PAGE_SIZE]; memset(page,0,sizeof page); memcpy(page,what,4); memcpy(page+4,text,n<sizeof page-5?n:sizeof page-5);
     save_and_disable_interrupts();
     flash_range_erase(URL_AT,FLASH_SECTOR_SIZE); flash_range_program(URL_AT,page,sizeof page);
@@ -564,8 +568,8 @@ void stream_open(void){
     }else split();
     if(is_music)low_power();
     if(!asks){lcd_bar(0,1,0); status("JOINING WI-FI");}
-    if(cyw43_arch_init())end("radio");
-    cyw43_arch_enable_sta_mode();
+    if(!pico_radio_on())end("radio");
+    keyboard_on();
     int started=asks&&!wifi_fast_join(ssid,pass);
     if(asks){ask_words(from_list); status("JOINING WI-FI");}
     printf("joining %s\n",ssid);

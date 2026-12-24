@@ -266,8 +266,8 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
     pinning=1; net_name=ssid; net_pass=pass; strcpy(words,query+1);
     lcd_bar(0,1,0); status(words[0]?"JOINING WI-FI":"");
     file=malloc(FILE_MAX); if(!file)pins_fail("memory"); /* before Wi-Fi breaks the memory into pieces */
-    if(cyw43_arch_init())pins_fail("radio");
-    cyw43_arch_enable_sta_mode();
+    if(!pico_radio_on())pins_fail("radio");
+    keyboard_on();
     int started=!words[0]&&!wifi_fast_join(ssid,pass),bad=1;
     if(!words[0]){ ask_words(0); strcpy(words,query+1); status("JOINING WI-FI"); }
     for(int i=0;i<4&&bad;i++){bad=join(ssid,pass,15000,started&&!i); if(bad)sleep_ms(1000);}
