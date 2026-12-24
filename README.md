@@ -4,8 +4,9 @@ A YouTube video and YouTube Music player that runs on a Raspberry Pi Pico 2 W (s
 The Pico searches, finds the video address, streams 144p H.264 over HTTPS, decodes it and draws it.
 Test videos on the board ran at about 24 and 30 pictures per second.
 
-**The computer does sound and keyboard:** the Mac on the USB cable plays the sound and sends your keys
-(`kbd.py` in [picoos](https://github.com/IFAKA/picoos)). Nothing is saved to flash.
+**The computer plays the sound:** the Mac on the USB cable plays it and can send your keys
+(`kbd.py` in [picoos](https://github.com/IFAKA/picoos)). A Bluetooth keyboard paired in picoos (`bt`) works too:
+press a key on it when the screen asks. No video is saved to flash.
 
 Hobby project, not connected to or approved by YouTube or Google. Playing videos this way may break YouTube's
 Terms of Service; use it at your own risk.

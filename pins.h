@@ -257,43 +257,47 @@ static int view(int at){
     }
 }
 static void pins_fail(const char *why){
-    lcd_bar(0,1,0); notice(why);
+    load_end(); lcd_bar(0,1,0); notice(why);
     for(int i=0;i<3;i++){printf("pins failed: %s\n",why); sleep_ms(1000);}
     back_to_os();
 }
+static void pins_wait(void){ load_end(); lcd_bar(0,1,0); for(int i=0;i<6;i++)rect(cellx(i),celly(i),CW,CH,0x2104); wait_box(); }
 static void pins_run(const char *ssid,const char *pass){ /* never returns */
     static char words[sizeof query];
     pinning=1; net_name=ssid; net_pass=pass; strcpy(words,query+1);
-    lcd_bar(0,1,0); status(words[0]?"JOINING WI-FI":"");
+    if(words[0]){pins_wait(); status("JOINING WI-FI");}
     file=malloc(FILE_MAX); if(!file)pins_fail("memory"); /* before Wi-Fi breaks the memory into pieces */
     if(!pico_radio_on())pins_fail("radio");
     keyboard_on();
     int started=!words[0]&&!wifi_fast_join(ssid,pass),bad=1;
-    if(!words[0]){ ask_words(0); strcpy(words,query+1); status("JOINING WI-FI"); }
+    if(!words[0]){ ask_words(0); strcpy(words,query+1); pins_wait(); status("JOINING WI-FI"); }
     for(int i=0;i<4&&bad;i++){bad=join(ssid,pass,15000,started&&!i); if(bad)sleep_ms(1000);}
     if(bad)pins_fail("Wi-Fi");
     cyw43_wifi_pm(&cyw43_state,CYW43_NONE_PM);
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)pins_fail("TLS setup");
     for(;;){
-        lcd_bar(0,1,0); status("SEARCHING");
+        status("SEARCHING");
         pin_search(words);
         printf("pins: %d for %s\n",npins,words);
         if(!npins)pins_fail("nothing found");
-        lcd_bar(0,1,0);
-        int sel=0,page=0,drawn=0,again=0;
+        int sel=0,page=0,drawn=0,again=0,asleep=kb_asleep()&&!kb_skip,held=-1; unsigned done=0;
+        if(asleep)wait_say("PRESS A KEY","ON YOUR KEYBOARD"); else load_end();
         while(!again){
             int first=page*6,n=npins-first<6?npins-first:6;
-            if(!drawn){
-                for(int i=0;i<n;i++)rect(cellx(i),celly(i),CW,CH,0x2104);
+            if(!drawn&&!asleep){ /* what came in beside the waiting box stays */
+                drawn=1; rect(cellx(1),celly(0)+CH,CW,2,0);
+                for(int i=0;i<6;i++)if(!(done>>i&1))rect(cellx(i),celly(i),CW,CH,i<n?0x2104:0);
                 char s[60]; snprintf(s,sizeof s,"%d/%d  hjkl f open  a/; page  / find  q out",page+1,(npins+5)/6);
                 text(4,LCD_H-9,1,s,0x8410); cell_frame(sel,0x07FF);
             }
             cyw43_arch_poll();
-            int c=key(),to=sel,pick=-1,turn=0;
+            int c=held>=0?held:key(),to=sel,pick=-1,turn=0; held=-1;
+            if(asleep){if(woke(&c)){asleep=0; load_end(); held=c; continue;}}
+            else if(!time_reached(hush))c=-1;
             if(c=='q'||c==27||c==3)back_to_os();
             else if(c=='/'){ /* new words, here: Wi-Fi is up */
-                query[0]=3; query[1]=0; ask_words(0); strcpy(words,query+1); again=1;
+                query[0]=3; query[1]=0; ask_words(0); strcpy(words,query+1); pins_wait(); again=1;
             }
             else if((c==';'||c=='n')&&first+6<npins)turn=1;
             else if((c=='a'||c=='p')&&page)turn=-1;
@@ -303,11 +307,12 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
             else if(c=='l'){ if(sel+1<n)to=sel+1; else if(first+6<npins){turn=1; to=0;} }
             else if(c=='k'&&sel>=3)to=sel-3;
             else if(c=='j'&&sel+3<n)to=sel+3;
-            if(turn){ page+=turn; sel=to==sel?0:to; lcd_bar(0,1,0); drawn=0; continue; }
+            if(turn){ page+=turn; sel=to==sel?0:to; lcd_bar(0,1,0); drawn=0; done=0; continue; }
             if(to!=sel){cell_frame(sel,0); cell_frame(to,0x07FF); sel=to;}
-            if(pick>=0){ int at=view(first+pick); page=at/6; sel=at%6; drawn=0; continue; }
+            if(pick>=0){ int at=view(first+pick); page=at/6; sel=at%6; drawn=0; done=0; continue; }
             if(c<0){ /* no key waiting: the next picture */
-                if(drawn<n){cell_pic(drawn,first+drawn); drawn++;}else sleep_ms(2);
+                int i=0; while(i<n&&(done>>i&1||(asleep&&i%3==1)))i++; /* the box is over the middle column */
+                if(i<n){cell_pic(i,first+i); done|=1u<<i;}else sleep_ms(2);
             }
         }
     }

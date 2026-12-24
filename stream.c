@@ -257,6 +257,7 @@ void stream_search(void){ /* key / : the search box, with a list to go back to *
     restart("SRC1",is_music?"1\x02":"1",is_music?2:1);
 }
 static void loading_keys(void){ /* q stops; Esc drops what is loading: the words again, or back to the list */
+    wait_tick();
     if(pinning)return; /* pins.h reads the keys; what is typed while loading waits */
     int c=getchar_timeout_us(0);
     if(c=='q')back_to_os();
@@ -490,16 +491,25 @@ static int key(void){ /* one key; arrows come back as 'h' 'j' 'k' 'l', Esc as 27
     do d=getchar_timeout_us(2000); while(d>=0&&(d<0x40||d>0x7E));
     return d=='A'?'k':d=='B'?'j':d=='C'?'l':d=='D'?'h':-1;
 }
+static int kb_skip; /* a key came over USB while the Bluetooth keyboard slept: it is not needed */
+static absolute_time_t hush;
+static int woke(int *c){ /* a grid that waits for the keyboard: 1 = use it now. The key that woke the keyboard chooses nothing */
+    if(!kb_asleep()){hush=make_timeout_time_ms(300); *c=-1; return 1;}
+    return *c>=0?(kb_skip=1):0;
+}
 static void browse(void){ /* until a video is chosen: then url, host and path are ready to ask for it */
     gridded=1;
     for(;;){
         const char *rows=saved_rows();
-        int n=rows?grid_draw(rows,qpage):0,sel=0,next=0,pick=-1,step=0;
+        int n=rows?grid_draw(rows,qpage):0,sel=0,next=0,pick=-1,step=0,asleep=kb_asleep()&&!kb_skip;
         if(!n){ if(!qpage)end("nothing found"); qpage--; status("NOTHING MORE"); search_page(); continue; }
         stream_reconnects=0;
+        if(asleep)wait_say("PRESS A KEY","ON YOUR KEYBOARD"); else grid_wake(rows,qpage);
         while(pick<0&&!step){
             cyw43_arch_poll();
             int c=key(),to=sel;
+            if(asleep){if(woke(&c)){asleep=0; grid_wake(rows,qpage);}}
+            else if(!time_reached(hush))c=-1;
             if(c=='q'||c==27||c==3)back_to_os();
             else if(c=='/')stream_search();
             else if(c=='n'&&n==9&&qpage<9)step=1;
@@ -520,7 +530,7 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
                 else sleep_ms(2);
             }
         }
-        if(step){qpage+=step; status("SEARCHING"); lcd_bar(0,1,0); notice("SEARCHING"); search_page(); continue;}
+        if(step){qpage+=step; grid_wait(0); status("SEARCHING"); search_page(); continue;}
         static char link[64];
         if(!grid_link(rows,pick,link,sizeof link)||!strstr(link,"v="))continue;
         const char *id=strstr(link,"v=")+2;
@@ -567,11 +577,20 @@ void stream_open(void){
         strcpy(host,yth_host); path=ytp_path;
     }else split();
     if(is_music)low_power();
-    if(!asks){lcd_bar(0,1,0); status("JOINING WI-FI");}
+    /* the screen of what is coming shows at once, before anything is waited for */
+    int go_on=watchdog_hw->scratch[3]==GO_ON_MAGIC,songs=searching&&query[0]==2;
+    if(!asks){
+        if(grid_only)grid_wait(saved_rows()); else if(!searching||go_on)load_start(track_title,-1); else if(songs)list_wait(); else grid_wait(0);
+        status("JOINING WI-FI");
+    }
+    if(!searching&&!grid_only){ /* a video: let the Mac open USB first (its sound), no longer than it takes */
+        for(int i=0;i<250&&!stdio_usb_connected();i++)sleep_ms(10);
+        sleep_ms(100);
+    }
     if(!pico_radio_on())end("radio");
     keyboard_on();
     int started=asks&&!wifi_fast_join(ssid,pass);
-    if(asks){ask_words(from_list); status("JOINING WI-FI");}
+    if(asks){ask_words(from_list); if(songs)list_wait(); else grid_wait(0); status("JOINING WI-FI");}
     printf("joining %s\n",ssid);
     uint32_t join_from=to_ms_since_boot(get_absolute_time());
     int bad=1; /* right after the reboot the router may still hold the old link: a failed join is tried again */

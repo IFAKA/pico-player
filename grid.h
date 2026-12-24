@@ -22,7 +22,7 @@ typedef struct {
 } thumb_t;
 _Static_assert(sizeof(thumb_t)<=PICTURES,"the thumbnail needs more than the pictures' memory");
 #define T ((thumb_t*)pictures)
-static int has_thumb,loading; static unsigned kept; /* bit i: small[i] is there */
+static int has_thumb,loading,waiting; static unsigned kept; /* bit i: small[i] is there */
 static const uint8_t zz[64]={0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63};
 /* 4096 * the cosines of the inverse transform */
 static const int16_t cs[64]={1448,2009,1892,1703,1448,1138,784,400,1448,1703,784,-400,-1448,-2009,-1892,-1138,1448,1138,-784,-2009,-1448,400,1892,1703,1448,400,-1892,-1138,1448,1703,-784,-2009,1448,-400,-1892,1138,1448,-1703,-784,2009,1448,-1138,-784,2009,-1448,-400,1892,-1703,1448,-1703,784,400,-1448,2009,-1892,1138,1448,-2009,1892,-1703,1448,-1138,784,-400};
@@ -142,7 +142,25 @@ static void frame_of(int i,int colour){
     int x=cell_x(i),y=cell_y(i);
     rect(x-2,y-1,PW+4,1,colour); rect(x-2,y+PH,PW+4,1,colour); rect(x-2,y,2,PH,colour); rect(x+PW,y,2,PH,colour);
 }
-static void number_of(int i){ char n[2]={'1'+i,0}; text(cell_x(i),cell_y(i),1,n,C_WHITE); }
+static int dimmed; /* the grid is there, but nothing can be chosen yet: grey, with the waiting box over its middle */
+static void number_of(int i){ char n[2]={'1'+i,0}; text(cell_x(i),cell_y(i),1,n,dimmed?C_DIM:C_WHITE); }
+static void small_show(int i){
+    uint16_t *o=(uint16_t*)line[0];
+    for(int y=0;y<PH;y++){
+        const uint16_t *s=T->small[i][y];
+        for(int x=0;x<PW;x++){uint16_t c=s[x]; if(dimmed){c=c>>8|c<<8; c=c>>1&0x7BEF; c=c>>8|c<<8;} o[x]=c;}
+        lcd_blit(cell_x(i),cell_y(i)+y,PW,1,(const uint8_t*)o);
+    }
+    number_of(i);
+}
+static void cell_show(const char *rows,int i){ /* no rows: the empty shape of a cell */
+    row_t r; char l[18],b[18]; int there=rows&&row_get(rows,i,&r),x=cell_x(i),y=cell_y(i);
+    const char *rest=there?r.title:"";
+    if(kept>>i&1)small_show(i);
+    else{rect(x,y,PW,PH,rows&&!there?0:0x2104); if(there)number_of(i);}
+    for(int k=0;k<2;k++){rest=line_of(l,17,rest); snprintf(b,sizeof b,"%-17s",l); text(x,y+57+8*k,1,b,dimmed?C_DIM:C_GREY);}
+    if(!rows){rect(x,y+59,PW-14,4,0x2104); rect(x,y+67,PW/2,4,0x2104);}
+}
 void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: its frame, and all of its words at the bottom */
     row_t r; char a[54],b[54];
     if(old>=0)frame_of(old,0);
@@ -153,14 +171,17 @@ void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: it
     snprintf(b,sizeof b,"%-25.25s hjkl n/p %d / find q out",a,page+1); text(1,LCD_H-8,1,b,C_GREY);
 }
 int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
-    row_t r; int n=0; lcd_bar(0,1,0); kept=0;
-    for(;n<9&&row_get(rows,n,&r);n++){
-        char l[18]; const char *rest=r.title;
-        rect(cell_x(n),cell_y(n),PW,PH,0x2104); number_of(n);
-        for(int k=0;k<2;k++){rest=line_of(l,17,rest); text(cell_x(n),cell_y(n)+57+8*k,1,l,C_GREY);}
-    }
-    if(n)grid_mark(rows,-1,0,page);
+    row_t r; int n=0; kept=0;
+    while(n<9&&row_get(rows,n,&r))n++;
+    if(!n)return 0;
+    for(int i=0;i<9;i++)if(!dimmed||i!=4)cell_show(rows,i); /* the box is over the one in the middle */
+    if(!dimmed)grid_mark(rows,-1,0,page);
     return n;
+}
+void grid_wake(const char *rows,int page){ /* it can be used now */
+    load_end(); dimmed=0; frame_of(4,0);
+    for(int i=0;i<9;i++)cell_show(rows,i);
+    grid_mark(rows,-1,0,page);
 }
 void grid_pic(int i,const unsigned char *jpg,unsigned n){
     if(!thumb_read(jpg,n))return;
@@ -169,9 +190,8 @@ void grid_pic(int i,const unsigned char *jpg,unsigned n){
     for(int y=0;y<PH;y++){
         const uint16_t *from=T->px+(top+y*used/PH)*w;
         for(int x=0;x<PW;x++)T->small[i][y][x]=from[x*w/PW];
-        lcd_blit(cell_x(i),cell_y(i)+y,PW,1,(const uint8_t*)T->small[i][y]);
     }
-    number_of(i); kept|=1u<<i;
+    kept|=1u<<i; if(!dimmed||i!=4)small_show(i);
 }
 /* The chosen picture grows from its place in the grid to where the video will be, over the grid, in a quarter second. */
 static void grow(int i){
@@ -199,26 +219,49 @@ static void grow(int i){
 /* The bar: red up to where the loading is, and a white piece that never stops running along it. A timer moves it, so it
  * goes on while the Pico is busy with a handshake. It draws only when nothing else is drawing (lcd_busy). */
 #define GLINT 32
-static int bar_fill,glint; static repeating_timer_t anim; static int animating;
+static int bar_fill,glint,run_x,run_y,run_w=LCD_W; static repeating_timer_t anim; static int animating;
 static void piece(int x,int w,int colour){
     uint8_t out[8*3*2]; for(int i=0;i<w*3;i++){out[2*i]=colour>>8; out[2*i+1]=colour;}
-    lcd_blit(x,TY+TH,w,3,out);
+    lcd_blit(run_x+x,run_y,w,3,out);
 }
 static bool move(repeating_timer_t *t){
     if(lcd_busy)return true;
-    int tail=(glint+LCD_W-GLINT)%LCD_W; piece(glint,8,0xFFFF); piece(tail,8,tail<bar_fill?0xF800:0x4208);
-    glint=(glint+8)%LCD_W; return true;
+    int tail=(glint+run_w-GLINT)%run_w; piece(glint,8,0xFFFF); piece(tail,8,tail<bar_fill?0xF800:0x4208);
+    glint=(glint+8)%run_w; return true;
 }
 int loading_screen(void){return loading;}
-void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0;}
+void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0; waiting=0;}
+static void run_at(int x,int y,int w){ rect(x,y,w,3,0x4208); run_x=x; run_y=y; run_w=w; bar_fill=glint=0; animating=add_repeating_timer_ms(-30,move,0,&anim); }
+/* The waiting box: the list or grid is drawn at once, empty and grey, and this says what it waits for. It is as wide as
+ * the middle column, so the pictures of the other two can come in beside it. status() writes in it. */
+#define BX (LCD_W/2-52)
+#define BY (LCD_H/2-41)
+static const char *wait_word; static int wait_hint;
+static void wait_line(int y,const char *s){ char b[18]; int n=strlen(s),l=(16-n)/2; snprintf(b,sizeof b,"%*s%-*s",l,"",16-l,s); text(BX+4+(n&1)*3,y,1,b,C_WHITE); }
+void wait_say(const char *a,const char *b){ wait_word=a; wait_hint=*b; wait_line(BY+9,a); wait_line(BY+21,b); }
+void wait_box(void){
+    load_end(); rect(BX,BY,104,48,C_GREY); rect(BX+1,BY+1,102,46,0); run_at(BX+8,BY+37,88); waiting=1;
+}
+void wait_tick(void){ if(waiting&&wait_hint&&!kb_asleep())wait_say(wait_word,""); } /* the key was pressed */
+void grid_wait(const char *rows){ /* rows: the list that is saved, 0 = not known yet */
+    load_end(); lcd_bar(0,1,0); kept=0; dimmed=1;
+    for(int i=0;i<9;i++)cell_show(rows,i);
+    wait_box();
+}
+void list_wait(void){ /* the same for songs: their list is picoos's, two lines each */
+    static const uint8_t w[]={120,170,96,140,110,180,130,104};
+    load_end(); lcd_bar(0,1,0); rect(0,2,72,4,0x2104);
+    for(int i=0;i<8;i++){rect(18,11+16*i,w[i],4,0x2104); rect(18,19+16*i,w[7-i]/2,4,0x18C3);}
+    wait_box();
+}
+void load_say(const char *t){ char b[24]; snprintf(b,sizeof b,"%-20.20s",t); text(8,TY+TH+12,1,b,C_GREY); }
 void load_start(const char *title,int cell){ /* at once: the picture chosen in the grid (cell), or a grey box */
-    char b[54],c[54]; load_end(); bar_fill=glint=0;
+    char b[54],c[54]; load_end();
     has_thumb=cell>=0&&kept>>cell&1;
     if(has_thumb){grow(cell); rect(0,0,LCD_W,TY,0); rect(0,TY+TH,LCD_W,LCD_H-TY-TH,0);}
     else{lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104);}
-    rect(0,TY+TH,LCD_W,3,0x4208);
     plain(b,sizeof b,title,title+strlen(title)); line_of(c,53,b); text(1,8,1,c,C_WHITE);
-    loading=1; animating=add_repeating_timer_ms(-30,move,0,&anim);
+    run_at(0,TY+TH,LCD_W); loading=1;
 }
 void load_step(int to){ /* how far the loading is, in pixels */
     bar_fill=to; for(int x=0;x<to;x+=8)piece(x,to-x<8?to-x:8,0xF800);

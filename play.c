@@ -19,6 +19,7 @@
 #include <string.h>
 #include "store.h"
 #include "bt_pico.h" /* picoos's */
+#include "plat.h"
 #include "font5x7.h"
 #include "pico/stdio_usb.h"
 extern volatile int want;
@@ -298,7 +299,12 @@ void lcd_bar(int done,int total,int colour){ /* loading and errors: a line at th
     if(w)rect(0,y,w,h,colour);
 }
 void status(const char *t){ /* loading: words; with a picture: the icon by the clock */
-    if(!hinted){if(!loading)notice(t); return;}
+    if(!hinted){
+        if(waiting)wait_say(t,strcmp(t,"JOINING WI-FI")&&kb_asleep()?"PRESS A KEY":"");
+        else if(loading)load_say(t);
+        else notice(t);
+        return;
+    }
     state=!*t?0:!strcmp(t,"PAUSED")?1:2; redraw();
 }
 void back_after_error(void){if(can_return)back_to_list(); back_to_os();}
@@ -384,6 +390,7 @@ void low_power(void){ /* 96 MHz: the screen's wire still runs at 48 MHz */
     clock_configure(clk_peri,0,CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,clock_get_hz(clk_sys),clock_get_hz(clk_sys));
     spi_set_baudrate(spi0,75000000);
 }
+int kb_asleep(void){int s=plat_bt_now(); return s!=PLAT_BT_NONE&&s!=PLAT_BT_UP;}
 APP_LABEL("yt music pins", "videos, songs, pictures");
 
 int main(void){
@@ -393,10 +400,6 @@ int main(void){
     gpio_set_function(SCK,GPIO_FUNC_SPI); gpio_set_function(MOSI,GPIO_FUNC_SPI);
     const int pins[]={CS,DC,RST,BL}; for(int i=0;i<4;i++){gpio_init(pins[i]);gpio_put(pins[i],i<3);gpio_set_dir(pins[i],GPIO_OUT);}
     lcd_init(); lcd_bar(0,1,0); gpio_put(BL,1);
-    if(!stream_asks()){ /* let the Mac open USB first, no longer than it takes; the search box shows at once */
-        for(int i=0;i<250&&!stdio_usb_connected();i++)sleep_ms(10);
-        sleep_ms(100);
-    }
     can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
     stream_open(); load_end();
     can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
