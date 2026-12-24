@@ -275,10 +275,14 @@ static void loading_keys(void){ /* q stops; Esc drops what is loading: the words
     if(pinning)return; /* pins.h reads the keys; what is typed while loading waits */
     int c=getchar_timeout_us(0);
     if(c=='q')back_to_os();
-    if(c!=27||getchar_timeout_us(20000)>=0)return; /* an arrow key starts with the same byte */
+    if(c!=27)return;
+    if(getchar_timeout_us(20000)>=0){stream_sound(); return;} /* an arrow key, or the computer connecting (ESC[99~) */
     if(resolving!=2)back_after_error();
     char note[sizeof query+1]; int n=snprintf(note,sizeof note,"?%s",query);
     watchdog_hw->scratch[3]=0; restart("SRC1",note,(unsigned)n);
+}
+void stream_sound(void){ /* `alt`: a computer that knows the song already does nothing */
+    if(vid[0]&&resolving!=2)printf("\033]7777;alt;https://%s.youtube.com/watch?v=%.11s\007",is_music?"music":"www",ask);
 }
 static void play(const char *link){
     printf("\033]7777;snd;%s\007",link); sleep_ms(50); /* the computer's sound moves on too */

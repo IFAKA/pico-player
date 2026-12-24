@@ -21,6 +21,7 @@ void stream_about(int key);      /* 'a' album, 'i' artist of the song: show it a
 void low_power(void);            /* a slower clock: all the cover needs */
 int stream_asks(void);           /* this start is the search box */
 void stream_search(void);
+void stream_sound(void);         /* tell the computer which song this is: it may have connected in the middle */
 void stream_grid(void); /* restart into the video grid, if the saved list is one */
 int grid_draw(const char *rows,int page),grid_link(const char *rows,int i,char *out,unsigned cap);
 void grid_mark(const char *rows,int old,int sel,int page),grid_pic(int i,const unsigned char *jpg,unsigned n);

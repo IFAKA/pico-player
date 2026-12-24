@@ -334,6 +334,7 @@ static void pause_play(void){
     for(;;){
         watchdog_update(); stream_poll(); stream_idle();
         int c=getchar_timeout_us(0);
+        if(c==27)stream_sound();
         leave_keys(c);
         if(c==' ')break;
     }
@@ -384,6 +385,7 @@ static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down an
     if(c=='h')by=-10000; else if(c=='l')by=10000; else if(c=='j')by=-60000; else if(c=='k')by=60000;
     if(c==27&&getchar_timeout_us(2000)=='['){
         int e=getchar_timeout_us(2000);
+        if(e=='9'){getchar_timeout_us(2000); getchar_timeout_us(2000); stream_sound();} /* ESC[99~: picoos on the computer has just connected */
         by=e=='D'?-10000:e=='C'?10000:e=='B'?-60000:e=='A'?60000:0;
     }
     if(by)seek(by);
