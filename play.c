@@ -371,6 +371,7 @@ static void leave_keys(int c){ /* the keys that end the player */
         stream_search();
     }
 }
+static int sound; /* what the computer said about its sound: 1 asked, 2 it is loading, 3 start */
 static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down and up (j k) 60 s; q stops */
     int c=getchar_timeout_us(0),by=0;
     if(c<0)return;
@@ -385,10 +386,20 @@ static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down an
     if(c=='h')by=-10000; else if(c=='l')by=10000; else if(c=='j')by=-60000; else if(c=='k')by=60000;
     if(c==27&&getchar_timeout_us(2000)=='['){
         int e=getchar_timeout_us(2000);
-        if(e=='9'){getchar_timeout_us(2000); getchar_timeout_us(2000); stream_sound();} /* ESC[99~: picoos on the computer has just connected */
+        if(e=='9'){ /* ESC[99~: picoos on the computer has just connected; 98 and 97 answer wait_sound() */
+            int k=getchar_timeout_us(2000); getchar_timeout_us(2000);
+            if(k=='9')stream_sound(); else if(k=='8')sound=2; else if(k=='7')sound=3;
+        }
         by=e=='D'?-10000:e=='C'?10000:e=='B'?-60000:e=='A'?60000:0;
     }
     if(by)seek(by);
+}
+static void wait_sound(void){ /* the first picture is ready: hold it until the computer has the sound, so both start together */
+    if(!stdio_usb_connected())return; /* nobody plays it */
+    uint64_t from=time_us_64();
+    sound=1; printf("\033]7777;wait\007");
+    while(sound<3&&time_us_64()-from<(sound==2?15000000u:500000u)){watchdog_update(); stream_poll(); keys();}
+    printf("waited %u ms for the sound\n",(unsigned)((time_us_64()-from)/1000));
 }
 void low_power(void){ /* 96 MHz: the screen's wire still runs at 48 MHz */
     set_sys_clock_khz(96000,true);
@@ -428,6 +439,7 @@ int main(void){
             watchdog_update(); stream_poll(); keys();
             if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); status("BUFFERING"); stalled=1;}
         }
+        static int begun; if(!begun){begun=1; wait_sound(); continue;} /* a key may have jumped meanwhile: look again */
         __dmb(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
         uint64_t now=time_us_64(),at;
         if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
