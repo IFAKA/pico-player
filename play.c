@@ -159,15 +159,14 @@ static void decode(void){
     for(;;)__wfe();
 }
 
-#define MAXW 320
-static int dw=320,dh=180,px0,py0; /* the picture on the screen: the video's own shape, as big as fits it */
+static int dw=LCD_W,dh=LCD_W*9/16,px0,py0; /* the picture on the screen: the video's own shape, as big as fits it */
 static int hinted,osd_on,dirty,want_pause,frozen,dma_ch;
 #define C_WHITE 0xFFFF
 #define C_GREY 0xADF9
 #define C_DIM 0x7C72
 #define C_CYAN 0x073F
 #define C_TRACK 0x29E8
-static uint16_t line[2][MAXW*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[MAXW];
+static uint16_t line[2][LCD_W*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[LCD_W];
 static inline int c8(int v){return v<0?0:v>255?255:v;}
 /* The controls, as in the drawing: 7x7 icons, a bit a pixel, the left one highest. */
 static const uint8_t ic_play[7]={0x60,0x78,0x7E,0x7F,0x7E,0x78,0x60},ic_pause[7]={0x66,0x66,0x66,0x66,0x66,0x66,0x66},
@@ -181,7 +180,7 @@ static void put_rect(uint16_t *o,int sy,int x0,int w,int x,int y,int rw,int rh,i
 }
 static void put_text(uint16_t *o,int sy,int x0,int w,int x,int y,const char *t,int fg){
     int r=sy-y; if(r<0||r>6)return;
-    for(;*t&&x<=314;t++,x+=6){
+    for(;*t&&x<=LCD_W-6;t++,x+=6){
         int c=(unsigned char)*t; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
         for(int k=0;k<5;k++)if(g[k]>>r&1)put_rect(o,sy,x0,w,x+k,sy,1,1,fg);
     }
@@ -190,20 +189,20 @@ static void put_icon(uint16_t *o,int sy,int x0,int w,int x,int y,const uint8_t *
     if(sy<y||sy>=y+7*sc)return;
     for(int c=0;c<7;c++)if(bits[(sy-y)/sc]>>(6-c)&1)put_rect(o,sy,x0,w,x+c*sc,sy,sc,1,fg);
 }
-static int in_zone(int sy){ return sy>=(cover?176:208)||(!cover&&sy<30&&track_title[0]); }
+static int in_zone(int sy){ return sy>=(cover?LCD_H-64:LCD_H-32)||(!cover&&sy<30&&track_title[0]); }
 /* one screen row, pixels x0..x0+w-1: darkened under the controls, then the controls */
 static void __noinline overlay(uint16_t *o,int sy,int x0,int w){ /* in flash: RAM is what the decoder needs */
     if(!osd_on||!in_zone(sy))return;
     for(int i=0;i<w;i++)o[i]=__builtin_bswap16((uint16_t)((__builtin_bswap16(o[i])>>2)&0x39E7));
-    if(cover){put_text(o,sy,x0,w,8,182,track_title,C_WHITE); put_text(o,sy,x0,w,8,194,track_by,C_GREY);}
+    if(cover){put_text(o,sy,x0,w,8,LCD_H-58,track_title,C_WHITE); put_text(o,sy,x0,w,8,LCD_H-46,track_by,C_GREY);}
     else{put_text(o,sy,x0,w,8,6,track_title,C_WHITE); put_text(o,sy,x0,w,8,18,track_by,C_GREY);}
-    put_rect(o,sy,x0,w,8,214,304,3,C_TRACK); put_rect(o,sy,x0,w,8,214,bar_w,3,C_CYAN);
-    put_text(o,sy,x0,w,8,227,now_text,C_WHITE); put_text(o,sy,x0,w,312-6*(int)strlen(len_text),227,len_text,C_GREY);
-    put_icon(o,sy,x0,w,56,223,state==0?ic_play:state==1?ic_pause:ic_wait,2,C_CYAN);
+    put_rect(o,sy,x0,w,8,LCD_H-26,LCD_W-16,3,C_TRACK); put_rect(o,sy,x0,w,8,LCD_H-26,bar_w,3,C_CYAN);
+    put_text(o,sy,x0,w,8,LCD_H-13,now_text,C_WHITE); put_text(o,sy,x0,w,LCD_W-8-6*(int)strlen(len_text),LCD_H-13,len_text,C_GREY);
+    put_icon(o,sy,x0,w,56,LCD_H-17,state==0?ic_play:state==1?ic_pause:ic_wait,2,C_CYAN);
     static const struct {int x; const uint8_t *icon; const char *key;} hint[]={{100,ic_next,"n"},{140,ic_list,"b"},{180,ic_search,"/"},{220,ic_quit,"q"}};
     for(int i=0;i<4;i++){
         if((i==0&&!track_next[0]&&!is_music)||((i==1||i==2)&&!can_return))continue;
-        put_icon(o,sy,x0,w,hint[i].x,227,hint[i].icon,1,C_DIM); put_text(o,sy,x0,w,hint[i].x+10,227,hint[i].key,C_DIM);
+        put_icon(o,sy,x0,w,hint[i].x,LCD_H-13,hint[i].icon,1,C_DIM); put_text(o,sy,x0,w,hint[i].x+10,LCD_H-13,hint[i].key,C_DIM);
     }
 }
 static void __not_in_flash_func(show)(int dma){
@@ -225,7 +224,7 @@ static void __not_in_flash_func(show)(int dma){
 }
 void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
     uint8_t px[6*2*8*2*2]; /* on the stack: 384 bytes only while writing a letter */
-    for(;*t&&x+6*sc<=320;t++,x+=6*sc){
+    for(;*t&&x+6*sc<=LCD_W;t++,x+=6*sc){
         int c=*t,w=6*sc,h=8*sc,n=0; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
         for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:0; px[n++]=on?fg&255:0;}
         uint8_t cc[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},rr[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
@@ -236,17 +235,17 @@ void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times big
 }
 void notice(const char *t){ /* no picture on the screen: one line, centred, big */
     char b[27]; int n=strlen(t); if(n>26)n=26; int pad=(26-n)/2;
-    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,112,2,b,C_WHITE);
+    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,LCD_H/2-8,2,b,C_WHITE);
 }
 void box_draw(int music,const char *words,int up){
     size_t n=strlen(words); char b[27];
-    text(4,80,2,music==2?"search Pinterest:":music?"search YouTube Music:":"search YouTube:",C_GREY);
-    snprintf(b,sizeof b,"%s_%25s",n>25?words+n-25:words,""); text(4,112,2,b,C_WHITE);
-    text(4,200,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
-    text(4,222,1,"Enter search   Esc back",C_DIM);
+    text(4,LCD_H/2-40,2,music==2?"search Pinterest:":music?"search YouTube Music:":"search YouTube:",C_GREY);
+    snprintf(b,sizeof b,"%s_%25s",n>25?words+n-25:words,""); text(4,LCD_H/2-8,2,b,C_WHITE);
+    text(4,LCD_H-40,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
+    text(4,LCD_H-18,1,"Enter search   Esc back",C_DIM);
 }
 void rect(int x,int y,int w,int h,int colour){
-    uint8_t buf[640],col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={0,y,0,y+h-1},wr=0x2C;
+    uint8_t buf[LCD_W*2],col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
     for(int i=0;i<w;i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
     lcd_busy++; lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
     gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
@@ -282,19 +281,19 @@ static void frame(void){
     dma_channel_wait_for_finish_blocking(dma_ch); while(spi_is_busy(spi0)); gpio_put(CS,1);
 }
 static void paint_sides(void){ /* the controls' rows where there is no picture */
-    for(int sy=0;sy<240;sy++){
+    for(int sy=0;sy<LCD_H;sy++){
         if(!in_zone(sy))continue;
-        uint16_t *o=line[0]; memset(o,0,640); overlay(o,sy,0,320);
-        if(sy<py0||sy>=py0+dh){window(0,sy,320,1); spi_write_blocking(spi0,(uint8_t*)o,640); gpio_put(CS,1);}
+        uint16_t *o=line[0]; memset(o,0,LCD_W*2); overlay(o,sy,0,LCD_W);
+        if(sy<py0||sy>=py0+dh){window(0,sy,LCD_W,1); spi_write_blocking(spi0,(uint8_t*)o,LCD_W*2); gpio_put(CS,1);}
         else if(px0){
             window(0,sy,px0,1); spi_write_blocking(spi0,(uint8_t*)o,px0*2); gpio_put(CS,1);
-            window(px0+dw,sy,320-px0-dw,1); spi_write_blocking(spi0,(uint8_t*)(o+px0+dw),(320-px0-dw)*2); gpio_put(CS,1);
+            window(px0+dw,sy,LCD_W-px0-dw,1); spi_write_blocking(spi0,(uint8_t*)(o+px0+dw),(LCD_W-px0-dw)*2); gpio_put(CS,1);
         }
     }
 }
 static void redraw(void){ if(frozen)frame(); paint_sides(); dirty=0; } /* a picture is only ours while `frozen` */
 void lcd_bar(int done,int total,int colour){ /* loading and errors: a line at the bottom; colour 0 = clear the screen */
-    int w=colour?(int)((long long)done*320/total):320,y=colour?226:0,h=colour?4:240;
+    int w=colour?(int)((long long)done*LCD_W/total):LCD_W,y=colour?LCD_H-14:0,h=colour?4:LCD_H;
     if(w)rect(0,y,w,h,colour);
 }
 void status(const char *t){ /* loading: words; with a picture: the icon by the clock */
@@ -337,7 +336,7 @@ static void clock_text(char *t,unsigned sec){
 static void osd_update(unsigned ms){ /* the time, the length and the bar */
     lastsec=ms/1000; dirty=1; clock_text(now_text,ms/1000);
     len_text[0]=0; bar_w=0;
-    if(totalms){clock_text(len_text,totalms/1000); bar_w=ms>=totalms?304:(int)((long long)ms*304/totalms);}
+    if(totalms){clock_text(len_text,totalms/1000); bar_w=ms>=totalms?LCD_W-16:(int)((long long)ms*(LCD_W-16)/totalms);}
 }
 static void osd_open(void){ osd_on=1; osd_until=time_us_64()+3000000; osd_update(shown_ms()); }
 static void clock_line(void){ /* once per picture: the controls hide when their time is up */
@@ -430,11 +429,11 @@ int main(void){
         if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
             pfw=fw; pfh=fh;
             cover=is_music&&fw==fh;
-            if((long)fw*240>(long)fh*320){dw=320; dh=(int)((long)320*fh/fw);} else {dh=240; dw=(int)((long)240*fw/fh);}
-            dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>MAXW)dw=MAXW;
-            px0=(320-dw)/2; py0=(240-dh)/2;
+            if((long)fw*LCD_H>(long)fh*LCD_W){dw=LCD_W; dh=(int)((long)LCD_W*fh/fw);} else {dh=LCD_H; dw=(int)((long)LCD_H*fw/fh);}
+            dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>LCD_W)dw=LCD_W;
+            px0=(LCD_W-dw)/2; py0=(LCD_H-dh)/2;
             for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
-            if(has_thumb&&dw==320){has_thumb=0; rect(0,0,320,py0,0); rect(0,py0+dh,320,240-py0-dh,0);} /* black round it; the picture stays till the video covers it */
+            if(has_thumb&&dw==LCD_W){has_thumb=0; rect(0,0,LCD_W,py0,0); rect(0,py0+dh,LCD_W,LCD_H-py0-dh,0);} /* black round it; the picture stays till the video covers it */
             else lcd_bar(0,1,0); /* black round it; wipes the loading words */
             osd_on=0; hinted=0;
         }

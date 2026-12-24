@@ -23,7 +23,7 @@ void lcd_blit(int x, int y, int w, int h, const uint8_t *px)
 void lcd_init(void)
 {
     static const uint8_t bits16 = 0x55, madctl = MADCTL;
-    static const uint8_t black[LCD_W * 2 * 8];
+    static const uint8_t black[LCD_W * 2];
     lcd_io_reset();
     lcd_io_cmd(0x01, 0, 0); /* software reset */
     lcd_io_sleep(150);
@@ -31,8 +31,8 @@ void lcd_init(void)
     lcd_io_sleep(120);
     lcd_io_cmd(0x3A, &bits16, 1);
     lcd_io_cmd(0x36, &madctl, 1);
-    for (int y = 0; y < LCD_H; y += 8)
-        lcd_blit(0, y, LCD_W, 8, black);
+    for (int y = 0; y < LCD_H; y++)
+        lcd_blit(0, y, LCD_W, 1, black);
     lcd_io_cmd(0x29, 0, 0); /* display on */
     lcd_io_sleep(20);
 }

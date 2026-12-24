@@ -25,6 +25,7 @@ static char url[2400],host[128]; static const char *path; /* the address: first 
 #include "tracks.h"
 #include "pico/multicore.h"
 #include "hardware/watchdog.h"
+#include "lcd.h"
 
 #define RING 24576u /* more than TCP_WND: only consumed bytes are acknowledged, so it cannot overflow */
 _Static_assert(RING>=TCP_WND,"ring smaller than the TCP window");
@@ -521,8 +522,8 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
         const char *id=strstr(link,"v=")+2;
         printf("\033]7777;snd;%s\007",link); /* the computer's sound */
         memcpy(vid,id,11); memcpy(ask,id,11); strcpy(url,link); remember();
-        load_start(track_title,pick); load_step(40);
-        load_step(120); drop();
+        load_start(track_title,pick); load_step(LCD_W/8);
+        load_step(LCD_W*3/8); drop();
         rd=wr=acked=got=total=0; over=0;
         strcpy(host,yth_host); path=ytp_path; resolving=1; yres=0; gridded=0; return;
     }
@@ -587,11 +588,11 @@ void stream_open(void){
         if(resolving==2){gridded=show; yts_start(searchrows,1800,qpage,query); keep_all(); resolve();} /* only a video search comes back */
     }
     if(show)browse();
-    if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(240); status("FINDING VIDEO"); lookup();}
+    if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(LCD_W*3/4); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");
     while(!body){stream_poll(); loading_keys();} /* the handshake needs the most memory: do it before the decoder */
-    if(loading_screen())load_step(320);
+    if(loading_screen())load_step(LCD_W);
 }
 
 #include "mbedtls/platform_time.h"

@@ -1,12 +1,14 @@
-/* ILI9341, 320x240, 4-wire SPI. The wire itself is behind lcd_io_*. */
+/* ILI9341, 4-wire SPI. The wire itself is behind lcd_io_*. */
 #ifndef PICOOS_LCD_H
 #define PICOOS_LCD_H
 
 #include <stddef.h>
 #include <stdint.h>
 
+/* The screen's size, landscape: change these two for another screen (and lcd_init, if its chip differs). */
 #define LCD_W 320
 #define LCD_H 240
+_Static_assert(LCD_W>=320&&LCD_H>=240,"the grid and the controls are drawn for 320x240 or bigger");
 
 void lcd_io_reset(void);      /* pulses RST */
 void lcd_io_sleep(int ms);

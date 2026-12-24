@@ -98,7 +98,11 @@ static void pin_search(const char *words){
     drop();
 }
 /* ---- drawing ---- */
-static uint16_t pline[320];
+/* Pinterest's view stays 320x240, centred on a bigger screen: a whole view is kept in the pictures' memory, and a
+ * bigger one does not fit. */
+#define VW 320
+#define VH 240
+static uint16_t pline[VW];
 static void pin_push(int x,int y,int w){ /* pline, the screen takes the high byte first */
     for(int i=0;i<w;i++)pline[i]=pline[i]>>8|pline[i]<<8;
     lcd_blit(x,y,w,1,(const uint8_t*)pline);
@@ -108,8 +112,8 @@ static struct {int x,y,w,h,sx,sy,ow,oh,tw,th,vx,vy,next,x0,x1,y1,den;} v; /* whe
 static void cell_row(void *u,int y,const uint16_t *p){ cyw43_arch_poll(); memcpy(pline,p,v.w*2); pin_push(v.x,v.y+y-v.sy,v.w); }
 #define CW 104
 #define CH 112
-static int cellx(int i){return 2+i%3*106;}
-static int celly(int i){return 1+i/3*114;}
+static int cellx(int i){return (LCD_W-VW)/2+2+i%3*106;}
+static int celly(int i){return (LCD_H-VH)/2+1+i/3*114;}
 static void cell_frame(int i,int colour){
     int x=cellx(i)-2,y=celly(i)-1;
     rect(x,y,CW+4,1,colour); rect(x,y+CH+1,CW+4,1,colour); rect(x,y,2,CH+2,colour); rect(x+CW+2,y,2,CH+2,colour);
@@ -125,29 +129,29 @@ static void cell_pic(int i,int at){ /* the middle of picture `at` in cell i */
 }
 /* A new view is made off the screen, so the old one stays until all of it is there: brightness for every dot, colour
  * for every 2x2 (as the file has it), at the start of pictures. The decoder gets what is left. */
-#define FRAME (320u*240u*3u/2u)
+#define FRAME (VW*VH*3u/2u)
 #define FY pictures
-#define FCB (pictures+320*240)
-#define FCR (pictures+320*240+160*120)
+#define FCB (pictures+VW*VH)
+#define FCR (pictures+VW*VH+VW/2*VH/2)
 /* one row of the decoded picture: every screen row that comes from it */
 static void view_row(void *u,int y,const uint8_t *yy,const uint8_t *cb,int hb,const uint8_t *cr,int hr,int off){
     cyw43_arch_poll(); /* the radio is only served when asked */
     for(;v.next<v.y1&&(v.vy+v.next)*v.oh/v.th<=y;v.next++){
-        uint8_t *to=FY+v.next*320;
+        uint8_t *to=FY+v.next*VW;
         for(int i=v.x0;i<v.x1;i++){
             int x=(v.vx+i)*v.ow/v.tw-v.sx; to[i]=yy[x];
             if(!((i|v.next)&1)){
-                int at=v.next/2*160+i/2;
+                int at=v.next/2*(VW/2)+i/2;
                 FCB[at]=cb?cb[(off+x)>>hb]:128; FCR[at]=cr?cr[(off+x)>>hr]:128;
             }
         }
     }
 }
 static void view_show(void){ /* the frame, to the screen */
-    if(v.x){rect(0,0,v.x,240,0); rect(v.x+v.w,0,320-v.x-v.w,240,0);}
-    if(v.y){rect(0,0,320,v.y,0); rect(0,v.y+v.h,320,240-v.y-v.h,0);}
+    if(v.x){rect(0,0,v.x,LCD_H,0); rect(v.x+v.w,0,LCD_W-v.x-v.w,LCD_H,0);}
+    if(v.y){rect(0,0,LCD_W,v.y,0); rect(0,v.y+v.h,LCD_W,LCD_H-v.y-v.h,0);}
     for(int y=0;y<v.h;y++){
-        const uint8_t *yy=FY+y*320,*cb=FCB+y/2*160,*cr=FCR+y/2*160;
+        const uint8_t *yy=FY+y*VW,*cb=FCB+y/2*(VW/2),*cr=FCR+y/2*(VW/2);
         for(int x=0;x<v.w;x+=2){ /* one colour for two dots */
             int b=cb[x/2]-128,c=cr[x/2]-128,dr=(91881*c)>>16,dg=(22554*b+46802*c)>>16,db=(116130*b)>>16;
             for(int i=x;i<x+2&&i<v.w;i++){
@@ -175,13 +179,13 @@ static int view_slide(int tx,int ty){
     dx=dx>SIDE_STEP?SIDE_STEP:dx<-SIDE_STEP?-SIDE_STEP:dx; dy=dy>STEP?STEP:dy<-STEP?-STEP:dy;
     int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
     for(int y=0;ax&&y<v.h;y++){
-        uint8_t *p=FY+y*320; memmove(p+(dx<0?ax:0),p+(dx>0?ax:0),v.w-ax);
+        uint8_t *p=FY+y*VW; memmove(p+(dx<0?ax:0),p+(dx>0?ax:0),v.w-ax);
         if(y&1)continue;
-        for(uint8_t *c=FCB+y/2*160;c;c=c<FCR?FCR+y/2*160:0)memmove(c+(dx<0?ax/2:0),c+(dx>0?ax/2:0),(v.w-ax)/2);
+        for(uint8_t *c=FCB+y/2*160;c;c=c<FCR?FCR+y/2*(VW/2):0)memmove(c+(dx<0?ax/2:0),c+(dx>0?ax/2:0),(v.w-ax)/2);
     }
     if(ay){
-        memmove(FY+(dy<0?ay:0)*320,FY+(dy>0?ay:0)*320,(v.h-ay)*320);
-        for(uint8_t *c=FCB;c;c=c<FCR?FCR:0)memmove(c+(dy<0?ay/2:0)*160,c+(dy>0?ay/2:0)*160,(120-ay/2)*160);
+        memmove(FY+(dy<0?ay:0)*VW,FY+(dy>0?ay:0)*VW,(v.h-ay)*VW);
+        for(uint8_t *c=FCB;c;c=c<FCR?FCR:0)memmove(c+(dy<0?ay/2:0)*(VW/2),c+(dy>0?ay/2:0)*(VW/2),(VH/2-ay/2)*(VW/2));
     }
     v.vx+=dx; v.vy+=dy;
     int r=view_decode(dx>0?v.w-ax:0,dy>0?v.h-ay:0,dx<0?ax:v.w,dy<0?ay:v.h);
@@ -192,13 +196,13 @@ static int view_draw(int w,int h,int tw,int cx,int cy){ /* the picture tw wide, 
     int th=h*tw/w; if(th<1)th=1;
     int den=8; while(den>1&&(w+den-1)/den<tw)den/=2;
     v.ow=(w+den-1)/den; v.oh=(h+den-1)/den; v.tw=tw; v.th=th;
-    v.w=tw<320?tw:320; v.h=th<240?th:240;
+    v.w=tw<VW?tw:VW; v.h=th<VH?th:VH;
     v.vx=(int)((int64_t)cx*tw/1000)-v.w/2; v.vy=(int)((int64_t)cy*th/1000)-v.h/2;
     if(v.vx<0)v.vx=0;
     if(v.vx>tw-v.w)v.vx=tw-v.w;
     if(v.vy<0)v.vy=0;
     if(v.vy>th-v.h)v.vy=th-v.h;
-    v.x=(320-v.w)/2; v.y=(240-v.h)/2; v.vx&=~1; v.vy&=~1; v.den=den;
+    v.x=(LCD_W-v.w)/2; v.y=(LCD_H-v.h)/2; v.vx&=~1; v.vy&=~1; v.den=den;
     uint32_t from=time_us_32();
     int r=view_decode(0,0,v.w,v.h);
     if(r==1)view_show();
@@ -213,13 +217,13 @@ static int view(int at){
         busy("loading...");
         for(;s<3&&!got;s++){ /* the biggest that can be read */
             if(!pin_fetch(at,sizes[s])||!pj_size(file,file_len,pictures,ARENA,&w,&h)||pj_index(file,file_len,pictures,ARENA,IDX,IDX_CAP)!=1)continue;
-            int fit=w*240>h*320?320:w*240/h;
+            int fit=w*VH>h*VW?VW:w*VH/h;
             got=view_draw(w,h,fit,500,500)==1;
         }
-        int fit=got&&w*240<=h*320?w*240/h:320,widths[5],n=1,z=0,cx=500,cy=500;
+        int fit=got&&w*VH<=h*VW?w*VH/h:VW,widths[5],n=1,z=0,cx=500,cy=500;
         widths[0]=fit;
-        for(int k=0;got&&k<4;k++){int t=k==0?320:k==1?480:k==2?w:w*3/2; if(t>widths[n-1]&&(k<3||w<600)&&t<=w*3/2)widths[n++]=t;}
-        if(!got){lcd_bar(0,1,0); text(4,110,2,"cannot show this one",0xFFFF);}
+        for(int k=0;got&&k<4;k++){int t=k==0?VW:k==1?VW*3/2:k==2?w:w*3/2; if(t>widths[n-1]&&(k<3||w<600)&&t<=w*3/2)widths[n++]=t;}
+        if(!got){lcd_bar(0,1,0); text(4,LCD_H/2-10,2,"cannot show this one",0xFFFF);}
         int tx=v.vx,ty=v.vy,steps=0; uint32_t from=0;
         for(;;){
             cyw43_arch_poll();
@@ -283,7 +287,7 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
             if(!drawn){
                 for(int i=0;i<n;i++)rect(cellx(i),celly(i),CW,CH,0x2104);
                 char s[60]; snprintf(s,sizeof s,"%d/%d  hjkl f open  a/; page  / find  q out",page+1,(npins+5)/6);
-                text(4,231,1,s,0x8410); cell_frame(sel,0x07FF);
+                text(4,LCD_H-9,1,s,0x8410); cell_frame(sel,0x07FF);
             }
             cyw43_arch_poll();
             int c=key(),to=sel,pick=-1,turn=0;

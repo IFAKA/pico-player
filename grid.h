@@ -4,9 +4,9 @@
 #pragma GCC push_options
 #pragma GCC optimize ("Os") /* the player's slot in flash is nearly full */
 #include <stddef.h>
-#define TW 320
-#define TH 180
-#define TY 30 /* where the video will be, so the picture turns into it */
+#define TW LCD_W
+#define TH (LCD_W*9/16)
+#define TY ((LCD_H-TH)/2) /* where the video will be, so the picture turns into it */
 #define JW 120 /* the pictures read: i.ytimg.com's "default" */
 #define JH 90
 #define PW 100 /* a picture in the grid */
@@ -96,8 +96,8 @@ static int thumb_read(const uint8_t *d,unsigned n){ /* 1 = it is in T->px */
     return 0;
 }
 /* ---- the grid ---- */
-static int cell_x(int i){return 3+i%3*107;}
-static int cell_y(int i){return 1+i/3*74;}
+static int cell_x(int i){return (LCD_W-320)/2+3+i%3*107;}
+static int cell_y(int i){return (LCD_H-240)/2+1+i/3*74;}
 /* the screen's letters are ASCII: an accented Latin letter loses its accent, any other sign is one '?' */
 static void plain(char *out,int cap,const char *s,const char *end){
     static const char latin[]="AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
@@ -148,9 +148,9 @@ void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: it
     if(old>=0)frame_of(old,0);
     if(!row_get(rows,sel,&r))return;
     frame_of(sel,C_CYAN);
-    line_of(a,53,r.title); snprintf(b,sizeof b,"%-53s",a); text(1,223,1,b,C_WHITE);
+    line_of(a,53,r.title); snprintf(b,sizeof b,"%-53s",a); text(1,LCD_H-17,1,b,C_WHITE);
     snprintf(a,sizeof a,"%s  %s",r.length,r.by);
-    snprintf(b,sizeof b,"%-25.25s hjkl n/p %d / find q out",a,page+1); text(1,232,1,b,C_GREY);
+    snprintf(b,sizeof b,"%-25.25s hjkl n/p %d / find q out",a,page+1); text(1,LCD_H-8,1,b,C_GREY);
 }
 int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
     row_t r; int n=0; lcd_bar(0,1,0); kept=0;
@@ -206,17 +206,17 @@ static void piece(int x,int w,int colour){
 }
 static bool move(repeating_timer_t *t){
     if(lcd_busy)return true;
-    int tail=(glint+320-GLINT)%320; piece(glint,8,0xFFFF); piece(tail,8,tail<bar_fill?0xF800:0x4208);
-    glint=(glint+8)%320; return true;
+    int tail=(glint+LCD_W-GLINT)%LCD_W; piece(glint,8,0xFFFF); piece(tail,8,tail<bar_fill?0xF800:0x4208);
+    glint=(glint+8)%LCD_W; return true;
 }
 int loading_screen(void){return loading;}
 void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0;}
 void load_start(const char *title,int cell){ /* at once: the picture chosen in the grid (cell), or a grey box */
     char b[54],c[54]; load_end(); bar_fill=glint=0;
     has_thumb=cell>=0&&kept>>cell&1;
-    if(has_thumb){grow(cell); rect(0,0,320,TY,0); rect(0,TY+TH,320,240-TY-TH,0);}
+    if(has_thumb){grow(cell); rect(0,0,LCD_W,TY,0); rect(0,TY+TH,LCD_W,LCD_H-TY-TH,0);}
     else{lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104);}
-    rect(0,TY+TH,320,3,0x4208);
+    rect(0,TY+TH,LCD_W,3,0x4208);
     plain(b,sizeof b,title,title+strlen(title)); line_of(c,53,b); text(1,8,1,c,C_WHITE);
     loading=1; animating=add_repeating_timer_ms(-30,move,0,&anim);
 }
