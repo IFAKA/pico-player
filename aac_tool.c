@@ -59,5 +59,12 @@ int main(int argc,char **argv){
     if(n>8&&!memcmp(d+4,"ftyp",4)){in=d; in_len=n; demux();}
     else adts(d,n);
     fprintf(stderr,"frames %d bad %d channels %d\n",frames,bad,channels);
+#ifdef AAC_COUNT
+    fprintf(stderr,"hits");
+    for(int i=0;i<16;i++)fprintf(stderr," book%d=%lu",i,aac_hit_book[i]);
+    for(int i=0;i<4;i++)fprintf(stderr," seq%d=%lu",i,aac_hit_seq[i]);
+    fprintf(stderr," sine=%lu kbd=%lu pulse=%lu tns=%lu ms=%lu grouped=%lu escape=%lu pnspair=%lu\n",aac_hit_shape[0],aac_hit_shape[1],
+        aac_hit_pulse,aac_hit_tns,aac_hit_ms,aac_hit_grouped,aac_hit_esc,aac_hit_pns_pair);
+#endif
     return !frames;
 }

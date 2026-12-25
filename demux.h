@@ -113,7 +113,7 @@ static void demux(void){
             if(p){ is_song=1; if(!put_config(p,len))return; p=find_box(m,size,"trex",&len); trex_size=p&&len>=20?be32(p+16):0; }
             timing(m,size); free(m);
         }else if(!memcmp(h+4,"moof",4)&&is_song){
-            free(moof); moofsize=size;
+            free(moof); moof=0; moofsize=size;
             if(size>8192||!(moof=malloc(size))||!get(moof,size))break;
         }else if(!memcmp(h+4,"mdat",4)&&is_song){
             if(!moof||!aac_mdat(moof,moofsize,size,t))break;

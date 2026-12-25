@@ -385,7 +385,7 @@ static void stereo(struct aac *a,const struct aac_bands *t,int mask,const unsign
         if(book>=14){
             float scale=quarter_pow(-r->sf[i]);
             if(book==14)scale=-scale;
-            if(mask==1&&ms[i])scale=-scale;
+            if(mask&&ms[i])scale=-scale; /* as ffmpeg: also with the mask "all bands" */
             FOR_LINES(r,swb)a->spec[1][j]=a->spec[0][j]*scale;
         }else if(mask&&ms[i]&&book!=13&&l->cb[i]<13){
             HIT(aac_hit_ms);
