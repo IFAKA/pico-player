@@ -16,13 +16,13 @@ set(BT ${OS}/src/bt_pico.c ${OS}/src/hidkeys.c)
 add_executable(ytplay play.c ${FEED} lcd.c ithread_stub.c ${DEC} ${BT})
 target_include_directories(ytplay PRIVATE ${CMAKE_CURRENT_LIST_DIR}/dec ${CMAKE_CURRENT_LIST_DIR} ${PICO_LWIP_PATH}/src/apps/altcp_tls
     ${OS}/src ${OS}/pico) # last: this folder's own files win
-target_compile_options(ytplay PRIVATE -O3 -w)
-# the slot is nearly full: TLS setup, certificates, Bluetooth and stream.c built small (ciphers and pjpeg.h stay fast)
-file(GLOB SMALL $ENV{PICO_MBEDTLS_PATH}/library/x509*.c $ENV{PICO_MBEDTLS_PATH}/library/ssl_*.c
-    $ENV{PICO_MBEDTLS_PATH}/library/pk*.c $ENV{PICO_MBEDTLS_PATH}/library/asn1*.c $ENV{PICO_MBEDTLS_PATH}/library/rsa*.c
-    $ENV{PICO_MBEDTLS_PATH}/library/oid.c ${CMAKE_CURRENT_LIST_DIR}/stream.c
-    $ENV{PICO_SDK_PATH}/lib/btstack/src/*.c $ENV{PICO_SDK_PATH}/lib/btstack/src/classic/*.c $ENV{PICO_SDK_PATH}/src/rp2_common/pico_btstack/*.c)
-set_source_files_properties(${SMALL} ${BT} PROPERTIES COMPILE_OPTIONS -Os)
+# the slot is nearly full: every file is built small, the SDK's too, except those that decode, draw or decipher
+# (a source's own option comes last, so it wins)
+target_compile_options(ytplay PRIVATE -Os -w)
+set(MBED $ENV{PICO_MBEDTLS_PATH}/library)
+set_source_files_properties(play.c lcd.c ithread_stub.c ${DEC} PROPERTIES COMPILE_OPTIONS -O3)
+set_source_files_properties(${MBED}/aes.c ${MBED}/gcm.c ${MBED}/bignum.c ${MBED}/bignum_core.c
+    $ENV{PICO_SDK_PATH}/lib/lwip/src/core/inet_chksum.c PROPERTIES COMPILE_OPTIONS -O2)
 target_compile_definitions(ytplay PRIVATE CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE="wifi_fw.h" PICO_BUILD ARMV8 DISABLE_MULTI PICO_HEAP_SIZE=0x800 PICO_MALLOC_PANIC=0 PICO_FLASH_SPI_CLKDIV=2 PICO_EMBED_XIP_SETUP=1
     BT_SMALL PICO_FLASH_BANK_STORAGE_OFFSET=0x30C000) # the paired keyboard, written by picoos
 target_link_libraries(ytplay pico_stdlib pico_multicore hardware_clocks hardware_spi hardware_dma hardware_flash hardware_watchdog
