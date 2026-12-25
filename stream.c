@@ -272,6 +272,7 @@ int stream_volume(int step){ /* of the headphones: 0..100 by tens; the first son
 /* A restart would drop the headphones: in song mode, what only asks for another song jumps back into
  * stream_song_move instead. The queue, album and radio logic stays as it is. */
 static jmp_buf hop; static int hopping; static char hop_to[100];
+void __aeabi_unwind_cpp_pr0(void){} /* the C library's setjmp asks for it; the real one brings the C++ unwinder, 4 KB of RAM */
 static void restart(const char *what,const char *text,unsigned n){ /* `what` + text for the next start of the player */
     multicore_reset_core1(); /* flash is about to be written: nothing else may run from it */
     int song=!memcmp(what,"URL1",4),search=!memcmp(what,"SRC1",4)&&watchdog_hw->scratch[3]==GO_ON_MAGIC;
