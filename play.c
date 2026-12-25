@@ -10,6 +10,7 @@
 #include "hardware/spi.h"
 #include "hardware/dma.h"
 #include "hardware/sync.h"
+#include "pico/mutex.h"
 #include "ih264_typedefs.h"
 #include "iv.h"
 #include "ivd.h"
@@ -65,6 +66,11 @@ void app_row(const uint8_t *base,int row){
     }
     guard_us+=time_us_32()-a;
 }
+/* One lock around every heap call. The SDK locks malloc, calloc, realloc and free only, and the C library's own lock is
+   empty: the decoder's memalign (core 1) could cut the heap while core 0 took memory for the network. */
+auto_init_recursive_mutex(heap_lock);
+void __malloc_lock(struct _reent *r){(void)r; recursive_mutex_enter_blocking(&heap_lock);}
+void __malloc_unlock(struct _reent *r){(void)r; recursive_mutex_exit(&heap_lock);}
 /* The decoder's pictures (up to four 256x144) are one 216 KB block. It is set aside here, because by the time
    the decoder asks, Wi-Fi and TLS have left the free memory in pieces. */
 unsigned char pictures[PICTURES] __attribute__((aligned(128)));
