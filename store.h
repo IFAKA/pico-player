@@ -10,6 +10,10 @@
 #define PLAY_MAGIC 0x79743d31u /* in watchdog scratch 0: start the player, not picoos */
 #define IN_FLASH(off) ((const unsigned char *)(XIP_BASE+(off)))
 extern int is_music; /* the address is a music.youtube.com one: sound first, the picture is the cover */
+extern int song_on;  /* headphones are paired: the song's sound is decoded here (song.h), not on the computer */
+void *song_speaker(int *size);   /* what waits for the headphones lives in the part of pictures[] no song screen uses */
+void song_cover(const unsigned char *jpg,unsigned n);
+int stream_song_move(int how);   /* core 0, core 1 parked: 1 next, -1 previous, 0 it ran out. 1 = it is loading, 0 = there is none */
 extern char track_title[44],track_by[28],track_next[64]; /* from the saved list; empty for a link typed by hand */
 void stream_next(void);          /* restart the player on the next song of the list; returns if there is none */
 void stream_prev(void);          /* the same, one back */

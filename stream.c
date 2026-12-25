@@ -1,5 +1,6 @@
 /* Pico only: join Wi-Fi and stream the video named at URL_AT over HTTPS into a small ring, while it plays.
  * Core 0 owns the network (stream_open, stream_poll); core 1 takes the bytes with stream_get. Nothing is stored. */
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,8 @@
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "bt_pico.h" /* picoos's */
+#include "sound.h"
+#include "tusb.h"
 #include "gap.h"
 #include "plat.h"
 int pico_radio_on(void){static int on; if(!on&&!cyw43_arch_init()){cyw43_arch_enable_sta_mode(); on=1;} return on;}
@@ -57,11 +60,12 @@ _Static_assert(sizeof url==YTP_URL,"url buffer");
 static int resolving,yres; /* 1 asking /player for the address of video vid, 2 asking /search for query, 3 the same for the song to play instead of vid; yres: 1 got it, -1 failed */
 static char vid[12],ask[12],query[100]; static int qpage;
 static char head[3584]; static unsigned hlen; static int body,tries;
-int is_music; char track_title[44],track_by[28],track_next[64];
+int is_music,song_on; char track_title[44],track_by[28],track_next[64];
 static int queued_now; /* this song came from the queue, not from the list */
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
 static void loading_keys(void);
+static void idle(void){ cyw43_arch_poll(); if(song_on){watchdog_update(); sound_poll();} } /* while waiting for the network */
 static int pics,gridded,pinning; /* fetching a picture; showing the grid; Pinterest (pins.h) */
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list, or to picoos */
     load_end(); lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
@@ -230,7 +234,7 @@ static void lookup(void){ /* the address of host */
     err_t e=dns_gethostbyname(host,&ip,resolved,NULL);
     if(e==ERR_OK)found=1; else if(e!=ERR_INPROGRESS)end("name lookup");
     absolute_time_t limit=make_timeout_time_ms(15000);
-    while(found!=1){cyw43_arch_poll(); loading_keys(); if(found<0||time_reached(limit))end("name lookup");}
+    while(found!=1){idle(); loading_keys(); if(found<0||time_reached(limit))end("name lookup");}
 }
 static void save_list(void){ /* what the grid shows again: "RET2", the page digit, the words, then the rows one page on */
     static unsigned char head[FLASH_PAGE_SIZE]; unsigned char *rows=ring+4096; const unsigned rowsize=LIST_CAP; /* the ring again: past the list */
@@ -261,8 +265,14 @@ static void save_list(void){ /* what the grid shows again: "RET2", the page digi
 /* repeat and shuffle live in a watchdog register: each song is a restart, and they last until power off */
 #define MODES (watchdog_hw->scratch[2]) /* bits 0..1: 0 off, 1 this song, 2 this page; bit 2: shuffle */
 #define GO_ON_MAGIC 0x676f6f6eu /* in watchdog scratch 3: after this search, play its first song */
+/* A restart would drop the headphones: in song mode, what only asks for another song jumps back into
+ * stream_song_move instead. The queue, album and radio logic stays as it is. */
+static jmp_buf hop; static int hopping; static char hop_to[100];
 static void restart(const char *what,const char *text,unsigned n){ /* `what` + text for the next start of the player */
     multicore_reset_core1(); /* flash is about to be written: nothing else may run from it */
+    int song=!memcmp(what,"URL1",4),search=!memcmp(what,"SRC1",4)&&watchdog_hw->scratch[3]==GO_ON_MAGIC;
+    if(hopping&&(song||search)){ if(n>=sizeof hop_to)n=sizeof hop_to-1; memcpy(hop_to,text,n); hop_to[n]=0; longjmp(hop,song?1:2); }
+    if(song_on)sound_stop();
     bt_bye();
     static unsigned char page[FLASH_PAGE_SIZE]; memset(page,0,sizeof page); memcpy(page,what,4); memcpy(page+4,text,n<sizeof page-5?n:sizeof page-5);
     save_and_disable_interrupts();
@@ -283,10 +293,13 @@ static void loading_keys(void){ /* q stops; Esc drops what is loading: the words
     watchdog_hw->scratch[3]=0; restart("SRC1",note,(unsigned)n);
 }
 void stream_sound(void){ /* `alt`: a computer that knows the song already does nothing */
-    if(vid[0]&&resolving!=2)printf("\033]7777;alt;https://%s.youtube.com/watch?v=%.11s\007",is_music?"music":"www",ask);
+    if(!song_on&&vid[0]&&resolving!=2)printf("\033]7777;alt;https://%s.youtube.com/watch?v=%.11s\007",is_music?"music":"www",ask);
+}
+static void tell_computer(const char *link){ /* its sound moves on too; not when the headphones play it */
+    if(!song_on){printf("\033]7777;snd;%s\007",link); sleep_ms(50);}
 }
 static void play(const char *link){
-    printf("\033]7777;snd;%s\007",link); sleep_ms(50); /* the computer's sound moves on too */
+    tell_computer(link);
     restart("URL1",link,strlen(link));
 }
 static const char *saved_rows(void){
@@ -307,7 +320,7 @@ static void play_queued(void){ /* the first waiting row, if there is one */
     if(old&&queued_now)resume=old+1;
     size_t rn=strnlen(resume,63); if(4+n+rn<FLASH_PAGE_SIZE)memcpy(page+4+n,resume,rn);
     strcpy((char*)page+FLASH_PAGE_SIZE,end+1);
-    printf("\033]7777;snd;%s\007",link); sleep_ms(50);
+    tell_computer(link);
     uint32_t irq=save_and_disable_interrupts();
     flash_range_erase(QUE_AT,FLASH_SECTOR_SIZE); flash_range_program(QUE_AT,page,FLASH_SECTOR_SIZE);
     restore_interrupts(irq);
@@ -406,7 +419,7 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
     do{
         limit=make_timeout_time_ms(30000);
         while(!yres){
-            cyw43_arch_poll(); loading_keys();
+            idle(); loading_keys();
             if(!pcb||time_reached(limit))break;
         }
         drop();
@@ -451,7 +464,7 @@ static void song_version(void){ /* ask for the song itself by name. `vid` stays:
     resolving=3; strcpy(host,"music.youtube.com"); path=yts_path_for(query); yres=0; lookup();
     yts_start(searchrows,1200,0,query); resolve(); yts_finish();
     track_song(searchrows,vid,track_title,track_by,ask); printf("song %s for %s\n",ask,vid);
-    if(memcmp(ask,vid,11))printf("\033]7777;alt;https://music.youtube.com/watch?v=%s\007",ask); /* the computer was told the upload: the sound too */
+    if(!song_on&&memcmp(ask,vid,11))printf("\033]7777;alt;https://music.youtube.com/watch?v=%s\007",ask); /* the computer was told the upload: the sound too */
     resolving=1; strcpy(host,yth_host); path=ytp_path; yres=0;
 }
 int stream_asks(void){ /* the note has no words, or words to correct: the search box */
@@ -487,13 +500,13 @@ static unsigned picture(const char *from,const char *at){ /* into ring[0..]; its
             mbedtls_ssl_set_hostname(altcp_tls_context(pcb),host);
             altcp_recv(pcb,received); altcp_err(pcb,broken);
             if(altcp_connect(pcb,&ip,443,pic_up)){drop(); break;}
-            while(!up&&pcb&&!time_reached(limit))cyw43_arch_poll();
+            while(!up&&pcb&&!time_reached(limit))idle();
             if(!up){drop(); continue;}
         }
         rd=wr=acked=got=total=hlen=0; body=over=0;
         char req[256]; int n=snprintf(req,sizeof req,"GET %s HTTP/1.1\r\nHost: %s\r\n\r\n",at,host);
         if(!altcp_write(pcb,req,n,TCP_WRITE_FLAG_COPY)&&!altcp_output(pcb))
-            while(pcb&&!over&&!(body&&got>=total)&&total<=RING&&!time_reached(limit))cyw43_arch_poll();
+            while(pcb&&!over&&!(body&&got>=total)&&total<=RING&&!time_reached(limit))idle();
         if(body&&got>=total&&total<=RING){if(pcb)altcp_recved(pcb,got); pics=0; return got;}
         drop(); if(over)break;
     }
@@ -609,7 +622,7 @@ static void browse(void){ /* until a video or a song is chosen: then url, host a
         if(query[0]==2&&music_key('\r',rows,pick))continue; /* an album, artist or playlist opens */
         if(!grid_link(rows,pick,link,sizeof link)||!strstr(link,"v="))continue;
         const char *id=strstr(link,"v=")+2;
-        printf("\033]7777;snd;%s\007",link); /* the computer's sound */
+        if(!song_on)printf("\033]7777;snd;%s\007",link); /* the computer's sound */
         memcpy(vid,id,11); memcpy(ask,id,11); strcpy(url,link); remember();
         if((is_music=query[0]==2)){low_power(); cyw43_wifi_pm(&cyw43_state,CYW43_PERFORMANCE_PM);}
         load_start(track_title,pick); load_step(LCD_W/8);
@@ -626,6 +639,45 @@ void stream_grid(void){
 }
 #pragma GCC pop_options
 #include "pins.h"
+static void song_check(void){ /* headphones paired? then the sound alone is asked for, and decoded here */
+    int size; void *mem=song_speaker(&size); sound_start(mem,size);
+    song_on=sound_state()!=SOUND_NONE; if(song_on)ytp_itag=140;
+}
+static void cover_fetch(void){
+    int was=resolving; resolving=0; drop();
+    char at[40]; snprintf(at,sizeof at,"/vi/%.11s/default.jpg",ask);
+    unsigned n=picture("i.ytimg.com",at); song_cover(ring,n);
+    drop(); rd=wr=acked=got=total=0; over=0;
+    resolving=was; strcpy(host,yth_host); path=ytp_path;
+}
+static void open_address(void){ /* from what is wanted to its first byte */
+    if(resolving==1&&is_music&&!song_on)song_check();
+    if(resolving==1&&is_music&&from_inside())song_version();
+    if(resolving==1&&song_on)cover_fetch();
+    if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(LCD_W*3/4); status("FINDING VIDEO"); lookup();}
+    start();
+    status(song_on?"LOADING":"LOADING VIDEO");
+    while(!body){watchdog_update(); stream_poll(); loading_keys(); if(song_on)sound_poll();} /* the handshake needs the most memory: do it before the decoder */
+    if(loading_screen())load_step(LCD_W);
+}
+int stream_song_move(int how){
+    int kind=setjmp(hop);
+    if(!kind){
+        hopping=1; if(how>0)stream_next(); else if(how<0)stream_prev(); else stream_ended();
+        hopping=0; return 0;
+    }
+    if(kind==2){ /* the next page or the radio: its search, then resolve() plays the first song and comes back here */
+        drop(); rd=wr=acked=got=total=0; over=0; gridded=0; qpage=hop_to[0]-'0'; snprintf(query,sizeof query,"%s",hop_to+1);
+        search_page(); hopping=0; return 0;
+    }
+    hopping=0;
+    const char *id=strstr(hop_to,"v="); if(!id||strlen(id+2)<11)end("bad address");
+    drop(); rd=wr=acked=got=total=0; over=0; tries=0;
+    memcpy(vid,id+2,11); memcpy(ask,id+2,11); snprintf(url,sizeof url,"%s",hop_to);
+    track_title[0]=track_by[0]=track_next[0]=0; queued_now=0; remember();
+    resolving=1; yres=0; strcpy(host,yth_host); path=ytp_path;
+    status("LOADING"); open_address(); return 1;
+}
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
     const unsigned char *net=IN_FLASH(NET_AT_OFF);
@@ -660,7 +712,7 @@ void stream_open(void){
         status("JOINING WI-FI");
     }
     if(!searching&&!grid_only){ /* a video: let the Mac open USB first (its sound), no longer than it takes */
-        for(int i=0;i<250&&!stdio_usb_connected();i++)sleep_ms(10);
+        for(int i=0;i<250&&!stdio_usb_connected();i++){ if(i==80&&!tud_mounted())break; sleep_ms(10); } /* no computer there after 0.8 s: nobody to wait for */
         sleep_ms(100);
     }
     if(!pico_radio_on())end("radio");
@@ -687,12 +739,7 @@ void stream_open(void){
         if(resolving==2){gridded=show; yts_start(searchrows,LIST_CAP,qpage,query); keep_all(); resolve();}
     }
     if(show)browse();
-    if(resolving==1&&is_music&&from_inside())song_version();
-    if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(LCD_W*3/4); status("FINDING VIDEO"); lookup();}
-    start();
-    status("LOADING VIDEO");
-    while(!body){stream_poll(); loading_keys();} /* the handshake needs the most memory: do it before the decoder */
-    if(loading_screen())load_step(LCD_W);
+    open_address();
 }
 
 #include "mbedtls/platform_time.h"
