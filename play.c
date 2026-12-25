@@ -412,8 +412,7 @@ static void leave_keys(int c){ /* the keys that end the player */
     if(c=='r'||c=='s')status(stream_mode(c));
     if((c=='-'||c=='=')&&!song_on)printf("\033]7777;v;%c\007",c=='-'?'-':'+');
     if((c=='-'||c=='=')&&song_on){
-        static int volume=100; volume+=c=='-'?-10:10; volume=volume<0?0:volume>100?100:volume; sound_volume(volume);
-        char note[16]; snprintf(note,sizeof note,"VOLUME %d",volume); status(note);
+        char note[16]; snprintf(note,sizeof note,"VOLUME %d",stream_volume(c=='-'?-1:1)); status(note);
     }
     if(song_on&&c==9)status("no list while a song plays here: b goes to it");
     if(can_return&&(c=='a'||c=='i'))stream_about(c);

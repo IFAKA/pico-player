@@ -18,6 +18,7 @@ extern char track_title[44],track_by[28],track_next[64]; /* from the saved list;
 void stream_next(void);          /* restart the player on the next song of the list; returns if there is none */
 void stream_prev(void);          /* the same, one back */
 void stream_ended(void);         /* a song ran out: repeat it, or go on */
+int stream_volume(int step);     /* of the headphones: tens up or down (0 = as it was), returns percent */
 const char *stream_mode(int key);/* 'r' repeat, 's' shuffle: change it, and say what it is now */
 void stream_about(int key);      /* 'a' album, 'i' artist of the song: show it as a list */
 void low_power(void);            /* a slower clock: all the cover needs */

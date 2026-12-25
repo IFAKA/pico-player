@@ -262,8 +262,12 @@ static void save_list(void){ /* what the grid shows again: "RET2", the page digi
     flash_range_program(RET_AT+FLASH_PAGE_SIZE,rows,(ll/FLASH_PAGE_SIZE+1)*FLASH_PAGE_SIZE);
     restore_interrupts(irq);
 }
-/* repeat and shuffle live in a watchdog register: each song is a restart, and they last until power off */
-#define MODES (watchdog_hw->scratch[2]) /* bits 0..1: 0 off, 1 this song, 2 this page; bit 2: shuffle */
+/* repeat, shuffle and the volume live in a watchdog register: they outlive a restart and last until power off */
+#define MODES (watchdog_hw->scratch[2]) /* bits 0..1: 0 off, 1 this song, 2 this page; bit 2: shuffle; 3..6: volume; from 8: the shuffled order */
+int stream_volume(int step){ /* of the headphones: 0..100 by tens; the first song starts at 50, not at full */
+    int v=MODES>>3&15; v=(v?v-1:5)+step; v=v<0?0:v>10?10:v;
+    MODES=(MODES&~0x78u)|(unsigned)(v+1)<<3; sound_volume(v*10); return v*10;
+}
 #define GO_ON_MAGIC 0x676f6f6eu /* in watchdog scratch 3: after this search, play its first song */
 /* A restart would drop the headphones: in song mode, what only asks for another song jumps back into
  * stream_song_move instead. The queue, album and radio logic stays as it is. */
@@ -380,7 +384,7 @@ void stream_ended(void){
 }
 const char *stream_mode(int key){
     unsigned m=MODES;
-    if(key=='r')m=(m&~3u)|((m&3)+1)%3; else m=((m^4)&7)|time_us_32()<<8; /* a new order each time it is turned on */
+    if(key=='r')m=(m&~3u)|((m&3)+1)%3; else m=((m^4)&0x7f)|time_us_32()<<8; /* a new order each time it is turned on */
     MODES=m;
     if(key=='s')return m&4?"SHUFFLE ON":"SHUFFLE OFF";
     return (m&3)==1?"REPEAT SONG":(m&3)==2?"REPEAT ALL":"REPEAT OFF";
@@ -641,7 +645,7 @@ void stream_grid(void){
 #include "pins.h"
 static void song_check(void){ /* headphones paired? then the sound alone is asked for, and decoded here */
     int size; void *mem=song_speaker(&size); sound_start(mem,size);
-    song_on=sound_state()!=SOUND_NONE; if(song_on)ytp_itag=140;
+    song_on=sound_state()!=SOUND_NONE; if(song_on){ytp_itag=140; stream_volume(0);}
 }
 static void cover_fetch(void){
     int was=resolving; resolving=0; drop();
