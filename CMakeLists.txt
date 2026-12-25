@@ -23,8 +23,8 @@ target_include_directories(ytplay PRIVATE ${CMAKE_CURRENT_LIST_DIR}/dec ${CMAKE_
 target_compile_options(ytplay PRIVATE -Os -w)
 set(MBED $ENV{PICO_MBEDTLS_PATH}/library)
 file(GLOB SBC $ENV{PICO_SDK_PATH}/lib/btstack/3rd-party/bluedroid/encoder/srce/*.c) # runs for every second of a song
-set_source_files_properties(${SBC} ${OS}/src/sound.c play.c lcd.c ithread_stub.c ${DEC} PROPERTIES COMPILE_OPTIONS -O3)
-set_source_files_properties(${MBED}/aes.c ${MBED}/gcm.c ${MBED}/bignum.c ${MBED}/bignum_core.c
+set_source_files_properties(play.c lcd.c ithread_stub.c ${DEC} PROPERTIES COMPILE_OPTIONS -O3)
+set_source_files_properties(${SBC} ${OS}/src/sound.c ${MBED}/aes.c ${MBED}/gcm.c ${MBED}/bignum.c ${MBED}/bignum_core.c
     $ENV{PICO_SDK_PATH}/lib/lwip/src/core/inet_chksum.c PROPERTIES COMPILE_OPTIONS -O2)
 target_compile_definitions(ytplay PRIVATE CYW43_CHIPSET_FIRMWARE_INCLUDE_FILE="wifi_fw.h" PICO_BUILD ARMV8 DISABLE_MULTI PICO_HEAP_SIZE=0x800 PICO_MALLOC_PANIC=0 PICO_FLASH_SPI_CLKDIV=2 PICO_EMBED_XIP_SETUP=1
     BT_SMALL PICO_FLASH_BANK_STORAGE_OFFSET=0x30C000) # the paired keyboard, written by picoos
