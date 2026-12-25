@@ -37,6 +37,8 @@ for each search or video. The two share the flash layout in `store.h` (the same 
 | `stream.c` | Wi-Fi, TLS, YouTube search and address lookup, ring buffer, reconnects |
 | `pins.h`, `pjpeg.h` | Pinterest viewer; progressive JPEG reader (`pjpeg_test.c` runs it on the Mac) |
 | `yt*.h`, `demux.h` | YouTube JSON requests, MP4 reader |
+| `aac.h` | own AAC-LC decoder for songs, not wired into the player yet; `python3 aac_test.py` compares it with ffmpeg on the Mac |
+| `aac_tool.c` | Mac tool: `cc -O2 aac_tool.c -o d && ./d in.m4a > out.s16` (raw 16-bit sound through the Pico code) |
 | `dec/` | [libavc](https://github.com/ittiam-systems/libavc), Android's H.264 decoder, made smaller ([changes](dec/CHANGES.md)); Apache-2.0 |
 
 ## Build
