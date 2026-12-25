@@ -79,7 +79,6 @@
 /* Constant Macros                                                           */
 /*****************************************************************************/
 #define NUM_CABAC_CTXTS 460
-#define QP_RANGE        52
 #define NUM_CAB_INIT_IDC_PLUS_ONE 4
 #define LAST_COEFF_CTXT_MINUS_SIG_COEFF_CTXT 61
 #define LAST_COEFF_CTXT_MINUS_SIG_COEFF_CTXT_8X8 15

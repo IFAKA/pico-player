@@ -141,9 +141,9 @@ extern const UWORD8 gau1_ih264d_intra_pred_err_code[9];
 
 /*****************************************************************************/
 /* Cabac tables for context initialization depending upon type of Slice,     */
-/* cabac init Idc value and Qp.                                              */
+/* cabac init Idc value: m and n of the standard                             */
 /*****************************************************************************/
-extern const UWORD8 gau1_ih264d_cabac_ctxt_init_table[NUM_CAB_INIT_IDC_PLUS_ONE][QP_RANGE][NUM_CABAC_CTXTS];
+extern const WORD8 gai1_ih264d_cabac_ctxt_mn[NUM_CAB_INIT_IDC_PLUS_ONE][NUM_CABAC_CTXTS][2];
 
 /*****************************************************************************/
 /* SEI tables for field usge and which field first                           */

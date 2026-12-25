@@ -205,9 +205,19 @@ void ih264d_init_cabac_contexts(UWORD8 u1_slice_type, dec_struct_t * ps_dec)
         }
     }
 
-    memcpy(p_cabac_ctxt_table_t,
-           gau1_ih264d_cabac_ctxt_init_table[u1_cabac_init_Idc][u1_qp_y],
-           NUM_CABAC_CTXTS * sizeof(bin_ctxt_model_t));
+    {
+        const WORD8 (*pi1_mn)[2] = gai1_ih264d_cabac_ctxt_mn[u1_cabac_init_Idc];
+        WORD32 i;
+
+        for(i = 0; i < NUM_CABAC_CTXTS; i++)
+        {
+            WORD32 i4_state = ((pi1_mn[i][0] * u1_qp_y) >> 4) + pi1_mn[i][1];
+
+            i4_state = CLIP3(1, 126, i4_state);
+            /* below 64 the likely bit is 0, from 64 on it is 1: bit 6 */
+            p_cabac_ctxt_table_t[i].u1_mps_state = i4_state < 64 ? 63 - i4_state : i4_state;
+        }
+    }
 }
 /*!
  **************************************************************************

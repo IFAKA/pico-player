@@ -6,3 +6,4 @@ YouTube sets direct_8x8_inference. `app_row` is called before each macroblock ro
 The compressed picture is read in place (its two copies, 23 KB, are gone): the caller's buffer is changed by a decode.
 Prediction, averaging, edge smoothing (strength 1 to 3) and the 4x4 transform are rewritten with `fast.h`: four pixels in one
 word (Cortex-M33 DSP instructions; the same sums in C elsewhere). They, the coefficient reader and the CABAC table run from RAM.
+The start states of the 460 CABAC contexts are computed from m and n of the standard; the ready-made table for every QP (95,680 bytes) is gone.
