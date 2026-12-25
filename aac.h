@@ -199,7 +199,8 @@ int aac_open(struct aac *a,const unsigned char *asc,int n){
     }
     a->pow43[1]=1;
     for(unsigned v=2;v<256;v++){ union{float f;unsigned u;}g={(float)v}; g.u=g.u/3+0x2a514067;
-        for(int i=0;i<4;i++)g.f=(2*g.f+(float)v/(g.f*g.f))*(1.f/3); a->pow43[v]=(float)v*g.f; }
+        for(int i=0;i<4;i++)g.f=(2*g.f+(float)v/(g.f*g.f))*(1.f/3);
+        a->pow43[v]=(float)v*g.f; }
     return 0;
 }
 
