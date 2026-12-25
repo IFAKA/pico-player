@@ -4,7 +4,12 @@ A YouTube video and YouTube Music player that runs on a Raspberry Pi Pico 2 W (s
 The Pico searches, finds the video address, streams 144p H.264 over HTTPS, decodes it and draws it.
 Test videos on the board ran at about 24 and 30 pictures per second.
 
-**The computer plays the sound:** the Mac on the USB cable plays it and can send your keys
+**Songs play on Bluetooth headphones:** with headphones paired in picoos (`bt sound`), `music` fetches the song's
+sound alone and decodes it on the Pico, with the song's picture, title and time on screen; `-`/`=` set the volume.
+If they are off, it says so: switch them on and press space. Tab shows no list while a song plays; `b` goes to it.
+Not run on the board yet.
+
+**A video's sound is played by the computer** (so is a song's, with no headphones paired): the Mac on the USB cable plays it and can send your keys
 (`kbd.py` in [picoos](https://github.com/IFAKA/picoos)). A Bluetooth keyboard paired in picoos (`bt`) works too:
 the player connects it by itself. No video is saved to flash.
 
@@ -37,7 +42,8 @@ for each search or video. The two share the flash layout in `store.h` (the same 
 | `stream.c` | Wi-Fi, TLS, YouTube search and address lookup, ring buffer, reconnects |
 | `pins.h`, `pjpeg.h` | Pinterest viewer; progressive JPEG reader (`pjpeg_test.c` runs it on the Mac) |
 | `yt*.h`, `demux.h` | YouTube JSON requests, MP4 reader |
-| `aac.h` | own AAC-LC decoder for songs, not wired into the player yet; `python3 aac_test.py` compares it with ffmpeg on the Mac |
+| `aac.h` | own AAC-LC decoder for songs; `python3 aac_test.py` compares it with ffmpeg on the Mac |
+| `song.h` | a song from the network to picoos's `sound.h`; `python3 song_test.py -DOS=<picoos>` runs it on the Mac with a pretend speaker |
 | `aac_tool.c` | Mac tool: `cc -O2 aac_tool.c -o d && ./d in.m4a > out.s16` (raw 16-bit sound through the Pico code) |
 | `dec/` | [libavc](https://github.com/ittiam-systems/libavc), Android's H.264 decoder, made smaller ([changes](dec/CHANGES.md)); Apache-2.0 |
 
