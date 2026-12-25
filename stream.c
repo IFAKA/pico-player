@@ -748,4 +748,12 @@ void stream_open(void){
 }
 
 #include "mbedtls/platform_time.h"
+#include "pico/rand.h"
+/* where the library gets every random number from */
+psa_status_t mbedtls_psa_external_get_random(mbedtls_psa_external_random_context_t *ctx,uint8_t *out,size_t size,size_t *n){
+    (void)ctx;
+    for(size_t i=0;i<size;i+=8){uint64_t r=get_rand_64(); memcpy(out+i,&r,size-i<8?size-i:8);}
+    *n=size;
+    return PSA_SUCCESS;
+}
 mbedtls_ms_time_t mbedtls_ms_time(void){return to_ms_since_boot(get_absolute_time());} /* only used to age sessions */

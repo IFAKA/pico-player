@@ -51,7 +51,7 @@ for each search or video. The two share the flash layout in `store.h` (the same 
 ## Build
 
 ```
-PICO_SDK_PATH=~/pico-sdk PICO_MBEDTLS_PATH=<mbedtls 3.6> cmake -S . -B build -G Ninja -DPICO_BOARD=pico2_w -DCMAKE_BUILD_TYPE=Release
+PICO_SDK_PATH=~/pico-sdk PICO_MBEDTLS_PATH=<mbedtls 4.1.2> cmake -S . -B build -G Ninja -DPICO_BOARD=pico2_w -DCMAKE_BUILD_TYPE=Release
 cmake --build build        # build/ytplay.elf
 ```
 
