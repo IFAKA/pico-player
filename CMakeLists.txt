@@ -12,7 +12,7 @@ else()
   set(FEED stream.c)
 endif()
 set(OS ${CMAKE_CURRENT_LIST_DIR}/../os CACHE PATH "the picoos repo") # the Bluetooth keyboard is its code
-set(BT ${OS}/src/bt_pico.c ${OS}/src/hidkeys.c)
+set(BT ${OS}/src/bt_pico.c ${OS}/src/hidkeys.c ${OS}/src/keys.c)
 # the headphones are picoos's code too: its sound.h, and these files with the SBC encoder they need
 set(SOUND ${OS}/src/sound.c ${OS}/src/sound_pico.c CACHE STRING "what implements sound.h")
 add_executable(ytplay play.c ${FEED} lcd.c ithread_stub.c ${DEC} ${BT} ${SOUND})

@@ -21,7 +21,7 @@
 #include "bt_pico.h" /* picoos's */
 #include "sound.h"
 #include "plat.h"
-#include "font5x7.h"
+#include "box.h"
 #include "pico/stdio_usb.h"
 #include "pico/cyw43_arch.h"
 extern volatile int want;
@@ -197,8 +197,8 @@ static void put_rect(uint16_t *o,int sy,int x0,int w,int x,int y,int rw,int rh,i
 }
 static void put_text(uint16_t *o,int sy,int x0,int w,int x,int y,const char *t,int fg){
     int r=sy-y; if(r<0||r>6)return;
-    for(;*t&&x<=LCD_W-6;t++,x+=6){
-        int c=(unsigned char)*t; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
+    for(;*t&&x<=LCD_W-6;x+=6){
+        const uint8_t *g=letter(&t);
         for(int k=0;k<5;k++)if(g[k]>>r&1)put_rect(o,sy,x0,w,x+k,sy,1,1,fg);
     }
 }
@@ -241,8 +241,8 @@ static void __not_in_flash_func(show)(int dma){
 }
 void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
     uint8_t px[6*2*8*2*2]; /* on the stack: 384 bytes only while writing a letter */
-    for(;*t&&x+6*sc<=LCD_W;t++,x+=6*sc){
-        int c=*t,w=6*sc,h=8*sc,n=0; const uint8_t *g=font5x7[c<' '||c>'~'?0:c-' '];
+    for(;*t&&x+6*sc<=LCD_W;x+=6*sc){
+        int w=6*sc,h=8*sc,n=0; const uint8_t *g=letter(&t);
         for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:0; px[n++]=on?fg&255:0;}
         uint8_t cc[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},rr[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
         lcd_busy++; lcd_io_cmd(0x2A,cc,4); lcd_io_cmd(0x2B,rr,4);
@@ -255,9 +255,9 @@ void notice(const char *t){ /* no picture on the screen: one line, centred, big 
     snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,LCD_H/2-8,2,b,C_WHITE);
 }
 void box_draw(int music,const char *words,int up){
-    size_t n=strlen(words); char b[27];
+    char b[124]; /* the words are 95 bytes at most */
     text(4,LCD_H/2-40,2,music==2?"search Pinterest:":music?"search YouTube Music:":"search YouTube:",C_GREY);
-    snprintf(b,sizeof b,"%s_%25s",n>25?words+n-25:words,""); text(4,LCD_H/2-8,2,b,C_WHITE);
+    snprintf(b,sizeof b,"%s_%25s",box_tail(words,25),""); text(4,LCD_H/2-8,2,b,C_WHITE);
     text(4,LCD_H-40,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
     text(4,LCD_H-18,1,"Enter search   Esc back",C_DIM);
 }
@@ -286,22 +286,10 @@ void song_cover(const unsigned char *jpg,unsigned n){ /* the song screen: the sq
         lcd_blit((LCD_W-COVER)/2,4+y,COVER,1,(const uint8_t*)o);
     }
 }
-static void cut_word(char *w){ size_t n=strlen(w); while(n&&w[n-1]==' ')n--; while(n&&w[n-1]!=' ')n--; w[n]=0; }
+static int box_byte(int ms){return getchar_timeout_us(ms<0?0:ms*1000);}
 int box_key(char *w,unsigned cap,int *changed){ /* one key, if any: 1 Enter, -1 leave */
-    int c=getchar_timeout_us(0); *changed=c>=0; if(c<0)return 0;
-    size_t n=strlen(w);
-    if(c=='\r'||c=='\n')return 1;
-    if(c==3)return -1;
-    if(c==27){
-        int d=getchar_timeout_us(20000);
-        if(d<0)return -1;
-        if(d==127||d==8)cut_word(w);
-        else if(d=='['||d=='O')do d=getchar_timeout_us(2000); while(d>=0&&(d<0x40||d>0x7E)); /* arrows: nothing to do */
-    }else if(c==127||c==8){ if(n)w[n-1]=0; }
-    else if(c==21)w[0]=0;
-    else if(c==23)cut_word(w);
-    else if(c>=32&&c<127&&n+1<cap){w[n]=(char)c; w[n+1]=0;}
-    return 0;
+    int k=keys_read(box_byte); *changed=k!=KEY_EOF;
+    return *changed?box_typed(w,cap,k):0;
 }
 static uint32_t stack1[2048];
 static void window(int x,int y,int w,int h){ /* then the pixels: CS stays low until the caller raises it */

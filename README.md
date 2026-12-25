@@ -44,6 +44,7 @@ for each search or video. The two share the flash layout in `store.h` (the same 
 | `yt*.h`, `demux.h` | YouTube JSON requests, MP4 reader |
 | `aac.h` | own AAC-LC decoder for songs; `python3 aac_test.py` compares it with ffmpeg on the Mac |
 | `song.h` | a song from the network to picoos's `sound.h`; `python3 song_test.py -DOS=<picoos>` runs it on the Mac with a pretend speaker |
+| `box.h` | the words of the search box, with picoos's keys and letters (Alt+n writes ñ); tests in `box_test.c` |
 | `aac_tool.c` | Mac tool: `cc -O2 aac_tool.c -o d && ./d in.m4a > out.s16` (raw 16-bit sound through the Pico code) |
 | `dec/` | [libavc](https://github.com/ittiam-systems/libavc), Android's H.264 decoder, made smaller ([changes](dec/CHANGES.md)); Apache-2.0 |
 
