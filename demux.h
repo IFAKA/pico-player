@@ -1,6 +1,8 @@
 /* MP4 (as YouTube sends it, pieces of moov/moof/mdat) -> plain H.264 with start codes, one pass, no seeking.
  * The includer gives: int get(void *,unsigned) (0 = stream ended) and int put(const void *,unsigned) (0 = full)
- * and void keep(void) (everything put so far is complete). */
+ * and void keep(void) (everything put so far is complete).
+ * A song (mp4a instead of avcC, `is_song` is then set): each kept record is 2 bytes of length and that many bytes,
+ * first the AudioSpecificConfig, then one AAC frame each (aac.h). */
 static const unsigned char start4[4]={0,0,0,1};
 static unsigned frame_us=33333,timescale,timed; /* how long each picture is shown */
 static unsigned char paramsets[160]; static unsigned setlen; /* the parameter sets, to give the decoder again after a jump */
@@ -52,15 +54,69 @@ static int index_sidx(unsigned size){ /* the body of a sidx box; false = the str
     }
     return 1;
 }
+/* ---- songs ---- */
+static int is_song; static unsigned trex_size;
+static const unsigned char *find_box(const unsigned char *m,unsigned size,const char *name,unsigned *len){ /* like box, with the box's length */
+    for(unsigned i=4;i+4<=size;i++) if(!memcmp(m+i,name,4)){
+        unsigned n=be32(m+i-4); if(n<8||n-8>size-i-4)return 0;
+        *len=n-8; return m+i+4;
+    }
+    return 0;
+}
+static int record(const unsigned char *p,unsigned n){
+    unsigned char l[2]={(unsigned char)(n>>8),(unsigned char)n};
+    return put(l,2)&&put(p,n);
+}
+static int put_config(const unsigned char *p,unsigned n){ /* the body of an esds box: descriptors, the config is number 5 */
+    unsigned i=4;
+    while(i<n){
+        unsigned tag=p[i++],len=0,c=0x80;
+        for(int k=0;k<4&&c&0x80&&i<n;k++){c=p[i++]; len=len<<7|(c&127);}
+        if(tag==3){ if(i+3>n)return 0; unsigned f=p[i+2]; i+=3+(f&0x80?2:0)+(f&0x20?2:0); if(f&0x40&&i<n)i+=1+p[i]; }
+        else if(tag==4)i+=13;
+        else if(tag==5){ if(!len||len>64||len>n-i||!record(p+i,len))return 0; keep(); return 1; }
+        else i+=len;
+    }
+    return 0;
+}
+/* the frames of one mdat, their sizes from the moof before it; false = the stream is broken or the reader stopped */
+static int aac_mdat(const unsigned char *moof,unsigned msize,unsigned size,unsigned char t[512]){
+    unsigned len,hlen,def=trex_size;
+    const unsigned char *h=find_box(moof,msize,"tfhd",&hlen),*r=find_box(moof,msize,"trun",&len);
+    if(h&&hlen>=8){ unsigned f=be32(h)&0xFFFFFF,at=8+(f&1?8:0)+(f&2?4:0)+(f&8?4:0); if(f&0x10&&at+4<=hlen)def=be32(h+at); }
+    if(!r||len<8)return 0;
+    unsigned f=be32(r)&0xFFFFFF,count=be32(r+4),at=8+(f&1?4:0)+(f&4?4:0);
+    unsigned step=(f&0x100?4:0)+(f&0x200?4:0)+(f&0x400?4:0)+(f&0x800?4:0),skipped=f&0x100?4:0;
+    while(count--){
+        unsigned n=def;
+        if(f&0x200){ if(at+skipped+4>len)return 0; n=be32(r+at+skipped); }
+        at+=step;
+        if(!n||n>8192||n>size)return 0;
+        size-=n;
+        unsigned char l[2]={(unsigned char)(n>>8),(unsigned char)n};
+        if(!put(l,2))return 0;
+        while(n){unsigned k=n<512?n:512; if(!get(t,k)||!put(t,k))return 0; n-=k;}
+        keep();
+    }
+    return skip(size);
+}
 static void demux(void){
     unsigned char h[8],t[512];
+    unsigned char *moof=0; unsigned moofsize=0;
     while(get(h,8)){
         unsigned size=be32(h); if(size<8)return; size-=8;
         if(!memcmp(h+4,"moov",4)){
             if(size>65536)return;
             unsigned char *m=malloc(size); if(!m||!get(m,size))return;
             for(unsigned i=4;i+4<size;i++) if(!memcmp(m+i,"avcC",4)){ if((m[i+8]&3)!=3||!put_sets(m+i+4,m+size))return; break; }
+            unsigned len; const unsigned char *p=find_box(m,size,"esds",&len);
+            if(p){ is_song=1; if(!put_config(p,len))return; p=find_box(m,size,"trex",&len); trex_size=p&&len>=20?be32(p+16):0; }
             timing(m,size); free(m);
+        }else if(!memcmp(h+4,"moof",4)&&is_song){
+            free(moof); moofsize=size;
+            if(size>8192||!(moof=malloc(size))||!get(moof,size))break;
+        }else if(!memcmp(h+4,"mdat",4)&&is_song){
+            if(!moof||!aac_mdat(moof,moofsize,size,t))break;
         }else if(!memcmp(h+4,"moof",4)&&!timed&&size<=8192){
             unsigned char *m=malloc(size); if(!m){if(!skip(size))return; continue;}
             if(!get(m,size))return;
@@ -75,6 +131,7 @@ static void demux(void){
             if(!skip(size))return;
         }else if(!memcmp(h+4,"sidx",4)){
             if(!index_sidx(size))return;
-        }else if(!skip(size))return;
+        }else if(!skip(size))break;
     }
+    free(moof);
 }
