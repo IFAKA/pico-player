@@ -48,7 +48,7 @@ static int yts_request(char *buf,unsigned n,const char *query){
     for(;*query&&*query!=0x1e&&k+8<sizeof f-40;query++){
         unsigned char c=(unsigned char)*query;
         if(c=='"'||c=='\\'){f[k++]='\\'; f[k++]=(char)c;}
-        else if(c>=32&&c<127)f[k++]=(char)c;
+        else if(c>=32&&c!=127&&(c<0xC0||query[1]))f[k++]=(char)c; /* UTF-8, as the words are; no half letter at the end */
     }
     k+=(unsigned)snprintf(f+k,sizeof f-k,"\",\"params\":\"%s\",",music?kinds[mode]:"EgIQAQ%3D%3D"); /* only one kind of thing, or only videos */
     return yth_post(buf,n,path,f,music?2:0);

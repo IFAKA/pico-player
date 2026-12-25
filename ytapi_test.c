@@ -51,6 +51,8 @@ int main(int argc,char **argv){
     char req[4096]; int n=ytp_request(req,sizeof req,"dQw4w9WgXcQ");
     if(n<=0||!strstr(req,"\"videoId\":\"dQw4w9WgXcQ\"")||!strstr(req,"POST /youtubei/v1/player")){printf("FAIL request\n"); fails++;} else printf("ok   request (%d bytes)\n",n);
     n=yts_request(req,sizeof req,"say \"hi\" \\ x"); if(n<=0||!strstr(req,"\"query\":\"say \\\"hi\\\" \\\\ x\"")||!strstr(req,"/youtubei/v1/search")){printf("FAIL search request\n"); fails++;} else printf("ok   search request\n");
+    n=yts_request(req,sizeof req,"la ni\xC3\xB1" "a"); if(n<=0||!strstr(req,"\"query\":\"la ni\xC3\xB1" "a\"")){printf("FAIL search with a Spanish letter\n"); fails++;} else printf("ok   search with a Spanish letter\n");
+    n=yts_request(req,sizeof req,"ni\xC3"); if(n<=0||!strstr(req,"\"query\":\"ni\"")){puts("FAIL search cut in the middle of a letter"); fails++;} else puts("ok   search cut in the middle of a letter");
     if(ytp_request(req,40,"dQw4w9WgXcQ")){printf("FAIL request must not overflow\n"); fails++;}
     if(argc>1){
         FILE *f=fopen(argv[1],"rb"); if(!f){perror(argv[1]); return 2;}
