@@ -33,7 +33,10 @@ static int song_put(const void *p,unsigned n){
 static void song_keep(void){ /* a record is complete: first the config, then one frame each */
     unsigned n=song->have; song->have=0;
     if(n<2||song->broken)return;
-    if(!song->open){ if(aac_open(&song->aac,song->rec+2,(int)n-2))song->broken=1; else song->open=1; return; }
+    if(!song->open){ /* only 44.1 kHz: what the headphones get */
+        if(aac_open(&song->aac,song->rec+2,(int)n-2)||song->aac.rate_index!=4)song->broken=1; else song->open=1;
+        return;
+    }
     int r=aac_frame(&song->aac,song->rec+2,(int)n-2,song->pcm);
     if(r<0){ memset(song->pcm,0,sizeof song->pcm); if(++song->bad>SONG_BAD_MAX)song->broken=1; }
     else{ song->bad=0; if(r==1)for(int i=1023;i>=0;i--)song->pcm[2*i]=song->pcm[2*i+1]=song->pcm[i]; }

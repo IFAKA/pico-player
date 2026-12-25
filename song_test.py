@@ -12,10 +12,10 @@ def sh(*cmd):
     assert not r.returncode, "%s\n%s" % (" ".join(map(str, cmd)), r.stderr.decode()[-2000:])
     return r
 
-def song(name, seconds, hz):
+def song(name, seconds, hz, channels=2, rate=44100):
     path = OUT / name  # as YouTube sends it: an index, then pieces
-    sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=44100:duration=%d" % (hz, seconds),
-       "-ac", "2", "-c:a", "aac", "-b:a", "128k", "-frag_duration", "1000000",
+    sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=%d:sample_rate=%d:duration=%d" % (hz, rate, seconds),
+       "-ac", channels, "-c:a", "aac", "-b:a", "128k", "-frag_duration", "1000000",
        "-movflags", "+empty_moov+default_base_moof+global_sidx", path)
     return path
 
@@ -26,12 +26,16 @@ def play(scenario, *files):
 def states(log):
     return [int(s) for s in re.findall(r"state (\d+)", log)]
 
+def position(log):
+    return int(re.search(r"position (\d+) ms", log)[1])
+
 PAUSED, GONE, BUFFERING, ENDED, BROKEN = 1, 3, 5, 6, 7
 
 OUT.mkdir(parents=True, exist_ok=True)
 for exe, src in (("song_test", "song_test.c"), ("aacdec", "aac_tool.c")):
     sh("cc", "-O2", "-Wall", "-Werror", "-Wno-unused-function", "-I", OS + "/src", "-o", OUT / exe, HERE / src)
 one, two = song("one.m4a", 8, 440), song("two.m4a", 3, 1000)
+mono = song("mono.m4a", 2, 440, 1)
 ref = array.array("h", sh(OUT / "aacdec", one).stdout)
 ref2 = array.array("h", sh(OUT / "aacdec", two).stdout)
 
@@ -54,6 +58,45 @@ def test_pause_keeps_everything():
 def test_headphones_gone_and_back():
     pcm, log = play("gone", one)
     assert pcm == ref and GONE in states(log), log
+
+def test_mono_song_is_on_both_sides():
+    pcm, _ = play("plain", mono)
+    left = array.array("h", sh(OUT / "aacdec", mono).stdout)
+    assert pcm[0::2] == pcm[1::2] == left, (len(pcm), len(left))
+
+def test_position_follows_the_sound():
+    _, log = play("plain", two)
+    assert abs(position(log) - len(ref2) / 2 / 44.1) < 2, log
+
+def test_position_after_a_seek():
+    pcm, log = play("seek", one)
+    ms, at = map(int, re.search(r"jumped to (\d+) ms, sound from here: (\d+)", log).groups())
+    assert abs(position(log) - ms - (len(pcm) / 2 - at) / 44.1) < 2, log
+
+def test_first_frame_after_a_seek_is_heard():
+    pcm, log = play("seek", one)  # core 1 had begun a record when the jump came: it must not go into the next one
+    at = int(re.search(r"sound from here: (\d+)", log)[1])
+    assert any(pcm[2 * at:2 * at + 2048]), log
+
+def test_song_ends_at_once_after_a_seek():
+    pcm, log = play("seek", one)
+    end = int(re.search(r"end state %d .* at (\d+)" % ENDED, log)[1])
+    assert end - len(pcm) / 2 / 44.1 < 200, log
+
+def test_damaged_frames_are_silence_not_the_end():
+    pcm, log = play("damage", one)
+    hurt = [i // 2048 for i in range(0, len(pcm), 2048) if pcm[i:i + 2048] != ref[i:i + 2048]]
+    assert states(log)[-1] == ENDED and len(pcm) == len(ref), log
+    silent = [n for n in hurt if not any(pcm[n * 2048:n * 2048 + 2048])]
+    assert len(silent) == 60 and len(hurt) <= 62, (len(silent), len(hurt))
+
+def test_another_rate_ends_with_a_message():
+    pcm, log = play("plain", song("rate.m4a", 1, 440, rate=48000))  # the headphones get 44.1 kHz: it would play too slowly
+    assert states(log)[-1] == BROKEN and not any(pcm), log
+
+def test_record_too_long_ends_with_a_message():
+    _, log = play("long", one)
+    assert states(log)[-1] == BROKEN, log
 
 def test_seek_lands_within_one_piece():
     pcm, log = play("seek", one)

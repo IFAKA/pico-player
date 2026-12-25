@@ -50,7 +50,12 @@ static int put(const void *s,unsigned n); static void keep(void);
 #include "demux.h"
 #include "song.h"
 static int put(const void *s,unsigned n){return song_put(s,n);}
-static void keep(void){song_keep();}
+static void keep(void){
+    static int k; k++;
+    if(!strcmp(scenario,"damage")&&((k>=50&&k<80)||(k>=90&&k<120)))memset(song->rec+2,0xff,song->have-2);
+    if(!strcmp(scenario,"long")&&k==50){static const char junk[sizeof song->rec]; if(song_put(junk,sizeof junk)){fprintf(stderr,"wrote past the record\n"); exit(1);}}
+    song_keep();
+}
 static int paused;
 int look(void){return song_state(all_in,paused,now);}
 static int song_wait(void){
@@ -73,13 +78,13 @@ static void play_one(void){
     all_in=0;
     demux();
     while(seeking){ /* the jump, as play.c does it */
-        seeking=0; unsigned i=seg_at(5000);
+        seeking=0; unsigned i=seg_at(5000); song_put("half",4); /* core 1 had begun a record */
         sound_drop(); song_jump(segms[i],now); fprintf(stderr,"jumped to %u ms, sound from here: %ld\n",segms[i],out_n);
         fpos=segoff[i]; want=0; demux();
     }
     all_in=1;
     for(;;){int s=look(); if(s==SONG_ENDED||s==SONG_BROKEN)break; tick();}
-    fprintf(stderr,"end state %d position %u ms\n",look(),song_ms());
+    fprintf(stderr,"end state %d position %u ms at %u\n",look(),song_ms(),now);
 }
 int main(int argc,char **argv){
     if(argc<3)return 2;
