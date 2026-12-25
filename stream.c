@@ -52,7 +52,8 @@ static volatile int over; /* no more bytes will come */
 volatile int want; /* core 0 asks core 1 to stop reading: a jump is coming */
 static struct altcp_pcb *pcb; static struct altcp_tls_config *cfg; static ip_addr_t ip; static int found;
 _Static_assert(sizeof url==YTP_URL,"url buffer");
-#define searchrows ((char*)ring) /* the list: as long as picoos keeps it; the ring is free until a video streams, so it holds this too */
+#define LIST_CAP (FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE) /* what save_list can keep */
+#define searchrows ((char*)ring) /* the list, LIST_CAP long; the ring is free until a video streams, so it holds this too */
 static int resolving,yres; /* 1 asking /player for the address of video vid, 2 asking /search for query, 3 the same for the song to play instead of vid; yres: 1 got it, -1 failed */
 static char vid[12],ask[12],query[100]; static int qpage;
 static char head[3584]; static unsigned hlen; static int body,tries;
@@ -62,8 +63,8 @@ static unsigned got,total; static absolute_time_t heard; unsigned stream_reconne
 
 static void loading_keys(void);
 static int pics,gridded,pinning; /* fetching a picture; showing the grid; Pinterest (pins.h) */
-static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list (or picoos) */
-    load_end(); if(gridded)watchdog_hw->scratch[1]=0; lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
+static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list, or to picoos */
+    load_end(); lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
     if(gridded||pinning)back_to_os(); /* the grid itself failed: going back to it would go round for ever */
     back_after_error();
@@ -231,8 +232,8 @@ static void lookup(void){ /* the address of host */
     absolute_time_t limit=make_timeout_time_ms(15000);
     while(found!=1){cyw43_arch_poll(); loading_keys(); if(found<0||time_reached(limit))end("name lookup");}
 }
-static void save_list(void){ /* what picoos shows again: "RET2", the page digit, the words, then the rows one page on */
-    static unsigned char head[FLASH_PAGE_SIZE]; unsigned char *rows=ring+2048; const unsigned rowsize=2*FLASH_PAGE_SIZE*4; /* the ring again: past the list */
+static void save_list(void){ /* what the grid shows again: "RET2", the page digit, the words, then the rows one page on */
+    static unsigned char head[FLASH_PAGE_SIZE]; unsigned char *rows=ring+4096; const unsigned rowsize=LIST_CAP; /* the ring again: past the list */
     unsigned ll=strlen(ys.out); if(ll>=rowsize)end("list too long");
     memset(head,0,sizeof head); memcpy(head,"RET2",4); head[4]='0'+qpage; strcpy((char*)head+5,query);
     memset(rows,0xFF,rowsize); memcpy(rows,ys.out,ll+1);
@@ -269,7 +270,7 @@ static void restart(const char *what,const char *text,unsigned n){ /* `what` + t
     watchdog_hw->scratch[0]=PLAY_MAGIC; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
 }
 void stream_search(void){ /* key / : the search box, with a list to go back to */
-    restart("SRC1",is_music?"1\x02":"1",is_music?2:1);
+    int m=is_music||query[0]==2; restart("SRC1",m?"1\x02":"1",m?2:1);
 }
 static void loading_keys(void){ /* q stops; Esc drops what is loading: the words again, or back to the list */
     if(pinning)return; /* pins.h reads the keys; what is typed while loading waits */
@@ -277,7 +278,7 @@ static void loading_keys(void){ /* q stops; Esc drops what is loading: the words
     if(c=='q')back_to_os();
     if(c!=27)return;
     if(getchar_timeout_us(20000)>=0){stream_sound(); return;} /* an arrow key, or the computer connecting (ESC[99~) */
-    if(resolving!=2)back_after_error();
+    if(resolving!=2||(query[0]==2&&query[1]<32)){drop(); back_after_error();} /* what is inside an album has no words to correct */
     char note[sizeof query+1]; int n=snprintf(note,sizeof note,"?%s",query);
     watchdog_hw->scratch[3]=0; restart("SRC1",note,(unsigned)n);
 }
@@ -388,7 +389,7 @@ static int again(void){ /* the song's album or artist was found: now ask what is
     if(resolving!=2||!ys.found)return 0;
     ys.id[ys.idl]=0; char rest[sizeof query]; const char *r=query+2+strcspn(query+2,"\x1f\x1e"); strcpy(rest,r);
     if(snprintf(query,sizeof query,"\x02\x06%s%s",ys.id,rest)>=96)query[2+ys.idl]=0;
-    path=yts_path_for(query); yres=0; yts_start(searchrows,1200,0,query); keep_all(); return 1;
+    path=yts_path_for(query); yres=0; yts_start(searchrows,LIST_CAP,0,query); keep_all(); return 1;
 }
 static void save_all(void){
     static unsigned char head[FLASH_PAGE_SIZE]; memset(head,0,sizeof head); memcpy(head,"ALL1",4); strncpy((char*)head+4,query,159); if(ys.olen)memcpy(head+160,ys.olak,ys.olen);
@@ -411,21 +412,21 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
         drop();
     }while(again()&&(start(),1));
     if(resolving==3)return; /* no answer is fine: the list's own video is played */
-    if(resolving==2){ /* the page full, or the answer over: whatever rows came are the page. None: an empty list says "nothing more" */
-        if(yres<0&&!ys.lines&&!qpage)end("nothing found");
+    if(resolving==2){ /* the page full, or the answer over: whatever rows came are the page. A later page may be empty: "nothing more" */
+        if(!ys.lines&&!qpage)end("nothing found");
         yts_finish(); save_list(); if(ys.all)save_all();
         if(watchdog_hw->scratch[3]==GO_ON_MAGIC){
             watchdog_hw->scratch[3]=0;
             char link[64]; track_step(ys.out,"",TRACK_FIRST,0,link,sizeof link);
             if(link[0])play(link);
+            stream_grid();
         }
-        if(query[0]!=2){resolving=0; return;} /* videos: the grid, here */
-        watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();
+        resolving=0; return; /* the grid, here */
     }
     if(yres!=1)end(yres<0?"YouTube said no":"no answer from YouTube");
     resolving=0; split(); printf("address found\n");
 }
-static void remember(void){ /* this video's words and the next one's link, from the list picoos saved */
+static void remember(void){ /* this video's words and the next one's link, from the saved list */
     const char *at=(const char*)IN_FLASH(RET_AT),*rows=at+FLASH_PAGE_SIZE; char len[12];
     if(!memcmp(at,"RET2",4)&&memchr(rows,0,FLASH_SECTOR_SIZE-FLASH_PAGE_SIZE))
         track_find(rows,vid,track_title,sizeof track_title,track_by,sizeof track_by,len,sizeof len,track_next,sizeof track_next);
@@ -465,7 +466,7 @@ static void ask_words(int from_list){ /* typed while the Wi-Fi joins */
         int now=cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA);
         if(changed||now!=link){link=now; box_draw(query[0]==3?2:music,words,link==CYW43_LINK_UP);}
         int k=box_key(words,95-mark,&changed);
-        if(k<0){if(from_list&&saved_rows())stream_grid(); if(from_list&&saved_rows())watchdog_hw->scratch[1]=RET_MAGIC; back_to_os();}
+        if(k<0){if(from_list)stream_grid(); back_to_os();}
         if(k>0&&*words)break;
         sleep_ms(1);
     }
@@ -473,15 +474,15 @@ static void ask_words(int from_list){ /* typed while the Wi-Fi joins */
 }
 #pragma GCC push_options
 #pragma GCC optimize ("Os")
-/* The video grid. Pictures come over one connection to i.ytimg.com, kept open, one by one into the empty ring. */
+/* The grid of videos or music. Pictures come over one connection, kept open (nearly all are on i.ytimg.com), one by one into the empty ring. */
 static int up;
 static err_t pic_up(void *a,struct altcp_pcb *c,err_t e){up=1; return ERR_OK;}
-static unsigned picture(const char *id,const char *name){ /* into ring[0..]; its size, 0 = not this time */
-    pics=1;
+static unsigned picture(const char *from,const char *at){ /* into ring[0..]; its size, 0 = not this time */
+    pics=1; if(pcb&&strcmp(host,from))drop();
     for(int i=0;i<2;i++){ /* the server may have closed the kept connection: once more on a new one */
         absolute_time_t limit=make_timeout_time_ms(4000);
         if(!pcb){
-            strcpy(host,"i.ytimg.com"); lookup(); up=0;
+            strcpy(host,from); lookup(); up=0;
             if(!(pcb=altcp_tls_new(cfg,IPADDR_TYPE_V4)))break;
             mbedtls_ssl_set_hostname(altcp_tls_context(pcb),host);
             altcp_recv(pcb,received); altcp_err(pcb,broken);
@@ -490,7 +491,7 @@ static unsigned picture(const char *id,const char *name){ /* into ring[0..]; its
             if(!up){drop(); continue;}
         }
         rd=wr=acked=got=total=hlen=0; body=over=0;
-        char req[128]; int n=snprintf(req,sizeof req,"GET /vi/%.11s/%s.jpg HTTP/1.1\r\nHost: i.ytimg.com\r\n\r\n",id,name);
+        char req[256]; int n=snprintf(req,sizeof req,"GET %s HTTP/1.1\r\nHost: %s\r\n\r\n",at,host);
         if(!altcp_write(pcb,req,n,TCP_WRITE_FLAG_COPY)&&!altcp_output(pcb))
             while(pcb&&!over&&!(body&&got>=total)&&total<=RING&&!time_reached(limit))cyw43_arch_poll();
         if(body&&got>=total&&total<=RING){if(pcb)altcp_recved(pcb,got); pics=0; return got;}
@@ -499,8 +500,55 @@ static unsigned picture(const char *id,const char *name){ /* into ring[0..]; its
     pics=0; return 0;
 }
 static void search_page(void){ /* one page of the list, saved in flash */
-    drop(); strcpy(host,yth_host); path=yts_path_for(query); resolving=2; yres=0; lookup();
-    yts_start(searchrows,1800,qpage,query); resolve();
+    drop(); strcpy(host,query[0]==2?"music.youtube.com":yth_host); path=yts_path_for(query); resolving=2; yres=0; lookup();
+    yts_start(searchrows,LIST_CAP,qpage,query); keep_all(); resolve();
+}
+static int page_kept(void){ /* this page was saved beside the last one: no new search */
+    const char *t=saved_rows();
+    while(t&&(t=strchr(t,1))&&t[1]!='0'+qpage)t++;
+    if(!t)return 0;
+    unsigned n=(unsigned)strcspn(t+2,"\1"); memcpy(searchrows,t+2,n); searchrows[n]=0;
+    ys.out=searchrows; save_list(); return 1;
+}
+/* Music. Its query is \x02 and more (ytsearch.h); the way back is all the queries before it, each after a \x1e. */
+static void music_go(void){ /* the list of the query, or if that fails the one on screen again */
+    qpage=0; gridded=0; grid_wait(0); status("SEARCHING"); search_page();
+}
+static void music_into(int kind,const char *id,int idn,const char *name){ /* \x06 inside an album, artist or playlist; \x07 / \x0e the album / artist of a song */
+    char next[96]; const char *back=query+1;
+    int n=snprintf(next,sizeof next,"\x02%c%.*s\x1f%.24s\x1e",kind,idn,id,name);
+    if(n+strlen(back)>=sizeof next){const char *root=strrchr(back,30); if(root)back=root+1;} /* too long a way back: straight to the words */
+    snprintf(next+n,sizeof next-n,"%s",back); strcpy(query,next); music_go();
+}
+static void music_kind(int kind){ /* the same words as songs (0), albums, artists or playlists */
+    char next[sizeof query],mark[2]={kind,0}; const char *s=strrchr(query,30); s=s?s+1:query+1; s+=*s>=3&&*s<=5;
+    snprintf(next,sizeof next,"\x02%s%s",mark,s); strcpy(query,next); music_go();
+}
+static int enqueue(const char *row,int front){ /* a row of the list, at the end or the front of the queue; how many wait, -1: full */
+    char *page=(char*)ring,*to=page+FLASH_PAGE_SIZE; const char *q=queue(); unsigned len=(unsigned)strcspn(row,"\n\1");
+    memset(page,0,FLASH_SECTOR_SIZE); memcpy(page,"QUE1",4);
+    if(q&&memchr(q+FLASH_PAGE_SIZE,0,LIST_CAP))memcpy(page,q,FLASH_SECTOR_SIZE);
+    unsigned old=(unsigned)strlen(to); if(old+len+2>LIST_CAP)return -1;
+    if(front)memmove(to+len+1,to,old);
+    char *at=front?to:to+old; memcpy(at,row,len); at[len]='\n';
+    uint32_t irq=save_and_disable_interrupts();
+    flash_range_erase(QUE_AT,FLASH_SECTOR_SIZE); flash_range_program(QUE_AT,ring,FLASH_SECTOR_SIZE);
+    restore_interrupts(irq);
+    int n=0; for(const char *s=to;(s=strchr(s,'\n'));s++)n++;
+    return n;
+}
+static int music_key(int c,const char *rows,int sel){ /* 1: another list is saved now */
+    char link[200],words[108],by[30],note[40]; const char *back=strchr(query,30);
+    if(back&&(c=='b'||c==27||c==8||c==127)){memmove(query+1,back+1,strlen(back)); music_go(); return 1;}
+    if(c=='q'||c==27||c==3){printf("\033]7777;stop\007"); sleep_ms(50); return 0;} /* it may play on under the list */
+    if(c=='s'||c=='a'||c=='r'||c=='t'){music_kind(c=='a'?3:c=='r'?4:c=='t'?5:0); return 1;}
+    if((c!='o'&&c!='i'&&c!='e'&&c!='w'&&c!='\r')||!grid_link(rows,sel,link,sizeof link))return 0;
+    grid_words(rows,sel,words,by);
+    if(link[0]=='b'){ if(c!='\r')return 0; music_into(6,link+2,(int)strcspn(link+2," "),words); return 1; }
+    if(c=='o'||c=='i'){const char *id=strstr(link,"v="); if(!id)return 0; music_into(c=='o'?7:14,id+2,11,c=='o'?words:by); return 1;}
+    if(c=='\r')return 0;
+    while(sel--)rows=strchr(rows,'\n')+1;
+    int n=enqueue(rows,c=='w'); snprintf(note,sizeof note,n<0?"queue is full":"queued: %d waiting",n); grid_say(note); return 0;
 }
 static int key(void){ /* one key; arrows come back as 'h' 'j' 'k' 'l', Esc as 27 */
     int c=getchar_timeout_us(0); if(c!=27)return c;
@@ -515,25 +563,27 @@ static int woke(int *c){ /* a grid that waits for the keyboard: 1 = use it now. 
     if(!kb_asleep()){hush=make_timeout_time_ms(300); *c=-1; return 1;}
     return *c>=0?(kb_skip=1):0;
 }
-static void browse(void){ /* until a video is chosen: then url, host and path are ready to ask for it */
-    gridded=1;
+static void browse(void){ /* until a video or a song is chosen: then url, host and path are ready to ask for it */
     for(;;){
+        gridded=1;
         const char *rows=saved_rows();
-        int n=rows?grid_draw(rows,qpage):0,sel=0,next=0,pick=-1,step=0,asleep=kb_asleep()&&!kb_skip;
+        int n=rows?grid_draw(rows,qpage):0,sel=0,next=0,pick=-1,step=0,other=0,asleep=kb_asleep()&&!kb_skip;
         if(!n){ if(!qpage)end("nothing found"); qpage--; status("NOTHING MORE"); search_page(); continue; }
         stream_reconnects=0;
         if(asleep)wait_say("KEYBOARD IS OFF","OR ASLEEP"); else grid_wake(rows,qpage);
-        while(pick<0&&!step){
+        while(pick<0&&!step&&!other){
             cyw43_arch_poll();
             int c=key(),to=sel;
             if(asleep){if(woke(&c)){asleep=0; grid_wake(rows,qpage);}}
             else if(!time_reached(hush))c=-1;
+            if(c=='\n')c='\r';
+            if(query[0]==2&&c>=0&&(other=music_key(c,rows,sel)))break;
             if(c=='q'||c==27||c==3)back_to_os();
             else if(c=='/')stream_search();
             else if(c=='n'&&n==9&&qpage<9)step=1;
             else if(c=='p'&&qpage)step=-1;
             else if(c>='1'&&c<'1'+n)pick=to=c-'1';
-            else if(c=='\r'||c=='\n')pick=sel;
+            else if(c=='\r')pick=sel;
             else if(c=='h'&&sel)to=sel-1;
             else if(c=='l'&&sel+1<n)to=sel+1;
             else if(c=='k'&&sel>=3)to=sel-3;
@@ -541,19 +591,27 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
             if(to!=sel){grid_mark(rows,sel,to,qpage); sel=to;}
             if(c<0&&pick<0){ /* no key waiting: the next picture */
                 if(next<n){
-                    char link[64]; const char *id; unsigned len;
-                    if(grid_link(rows,next,link,sizeof link)&&(id=strstr(link,"v="))&&(len=picture(id+2,"default")))grid_pic(next,ring,len);
+                    char link[200],at[180]=""; const char *id,*from="i.ytimg.com"; unsigned len;
+                    if(!grid_link(rows,next,link,sizeof link))link[0]=0;
+                    id=link[0]=='b'?strchr(link,' '):strstr(link,"v="); /* " iVIDEO" of a playlist: like "v=VIDEO" */
+                    if(id&&link[0]=='b'&&id[1]!='i'){ /* a cover: as wide as the others, cut to the cell's shape, never progressive */
+                        from=id[1]=='l'?"lh3.googleusercontent.com":"yt3.googleusercontent.com"; snprintf(at,sizeof at,"/%s=w120-h68-p-l80-rj",id+2);
+                    }else if(id)snprintf(at,sizeof at,"/vi/%.11s/default.jpg",id+2);
+                    if(at[0]&&(len=picture(from,at)))grid_pic(next,ring,len);
                     next++;
                 }else if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)!=CYW43_LINK_UP){rejoin(); sleep_ms(1000);}
                 else{if(asleep)keyboard_call(); sleep_ms(2);}
             }
         }
-        if(step){qpage+=step; grid_wait(0); status("SEARCHING"); search_page(); continue;}
+        if(other)continue;
+        if(step){qpage+=step; if(!page_kept()){grid_wait(0); status("SEARCHING"); search_page();} continue;}
         static char link[64];
+        if(query[0]==2&&music_key('\r',rows,pick))continue; /* an album, artist or playlist opens */
         if(!grid_link(rows,pick,link,sizeof link)||!strstr(link,"v="))continue;
         const char *id=strstr(link,"v=")+2;
         printf("\033]7777;snd;%s\007",link); /* the computer's sound */
         memcpy(vid,id,11); memcpy(ask,id,11); strcpy(url,link); remember();
+        if((is_music=query[0]==2)){low_power(); cyw43_wifi_pm(&cyw43_state,CYW43_PERFORMANCE_PM);}
         load_start(track_title,pick); load_step(LCD_W/8);
         load_step(LCD_W*3/8); drop();
         rd=wr=acked=got=total=0; over=0;
@@ -562,7 +620,7 @@ static void browse(void){ /* until a video is chosen: then url, host and path ar
 }
 void stream_grid(void){
     const char *at=(const char*)IN_FLASH(RET_AT);
-    if(!saved_rows()||at[5]==2)return; /* a music list is picoos's */
+    if(!saved_rows())return;
     char note[sizeof query+1]; int n=snprintf(note,sizeof note,"%c%.95s",at[4],at+5);
     restart("GRD1",note,(unsigned)n);
 }
@@ -596,9 +654,9 @@ void stream_open(void){
     }else split();
     if(is_music)low_power();
     /* the screen of what is coming shows at once, before anything is waited for */
-    int go_on=watchdog_hw->scratch[3]==GO_ON_MAGIC,songs=searching&&query[0]==2;
+    int go_on=watchdog_hw->scratch[3]==GO_ON_MAGIC;
     if(!asks){
-        if(grid_only)grid_wait(saved_rows()); else if(!searching||go_on)load_start(track_title,-1); else if(songs)list_wait(); else grid_wait(0);
+        if(grid_only)grid_wait(saved_rows()); else if(!searching||go_on)load_start(track_title,-1); else grid_wait(0);
         status("JOINING WI-FI");
     }
     if(!searching&&!grid_only){ /* a video: let the Mac open USB first (its sound), no longer than it takes */
@@ -606,10 +664,10 @@ void stream_open(void){
         sleep_ms(100);
     }
     if(!pico_radio_on())end("radio");
-    if(asks){if(songs)list_wait(); else grid_wait(0);}
+    if(asks)grid_wait(0);
     keyboard_on(); if(!asks)status("JOINING WI-FI");
     int started=asks&&!wifi_fast_join(ssid,pass);
-    if(asks){ask_words(from_list); if(songs)list_wait(); else grid_wait(0); status("JOINING WI-FI");}
+    if(asks){ask_words(from_list); grid_wait(0); status("JOINING WI-FI");}
     printf("joining %s\n",ssid);
     uint32_t join_from=to_ms_since_boot(get_absolute_time());
     int bad=1; /* right after the reboot the router may still hold the old link: a failed join is tried again */
@@ -623,13 +681,13 @@ void stream_open(void){
 
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)end("TLS setup");
-    int show=grid_only||(resolving==2&&query[0]!=2&&watchdog_hw->scratch[3]!=GO_ON_MAGIC);
+    int show=grid_only||(resolving==2&&watchdog_hw->scratch[3]!=GO_ON_MAGIC);
     if(!grid_only){
         lookup();
-        if(resolving==1&&is_music&&from_inside()){ song_version(); lookup(); }
-        if(resolving==2){gridded=show; yts_start(searchrows,1800,qpage,query); keep_all(); resolve();} /* only a video search comes back */
+        if(resolving==2){gridded=show; yts_start(searchrows,LIST_CAP,qpage,query); keep_all(); resolve();}
     }
     if(show)browse();
+    if(resolving==1&&is_music&&from_inside())song_version();
     if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(LCD_W*3/4); status("FINDING VIDEO"); lookup();}
     start();
     status("LOADING VIDEO");

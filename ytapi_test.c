@@ -111,7 +111,7 @@ int main(int argc,char **argv){
         if(argc==3){
             FILE *f=fopen(argv[2],"rb"); if(!f){perror(argv[2]); return 2;}
             fseek(f,0,SEEK_END); long sz=ftell(f); rewind(f); char *json=malloc(sz+1); if(fread(json,1,sz,f)!=(size_t)sz)return 2; json[sz]=0; fclose(f);
-            for(page=0;page<3;page++){ r=run(ok,json,1,9); int n=yts_finish(); printf("real search page %d (%ld bytes): %d, %d rows\n%s",page,sz,r,n,rows); if((page==0&&n!=8)||(page==2&&n))fails++; }
+            for(page=0;page<3;page++){ r=run(ok,json,1,9); int n=yts_finish(); printf("real search page %d (%ld bytes): %d, %d rows\n%s",page,sz,r,n,rows); if((page==0&&n!=9)||(page==2&&n))fails++; }
             free(json);
         }
         search=NULL;

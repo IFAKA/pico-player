@@ -2,10 +2,11 @@
  * as the lines `LENGTH title \x1f channel TAB https://www.youtube.com/watch?v=ID` that the list on screen uses (picoos counts the newlines). Live streams (no
  * length) are left out: the player cannot play them yet. Needs ythttp.h and ytjson.h first. Reading stops when the page is full.
  * Words that start with \x02 are a YouTube Music search (songs only): the same rows, with music.youtube.com links. */
-#define YTS_ROWS (ys.music?8:9) /* videos: a 3x3 grid */
+#define YTS_ROWS 9 /* a 3x3 grid */
 /* After \x02 one byte may say what is wanted (none: songs): \x03 albums, \x04 artists, \x05 playlists; \x06 + id: what is inside
- * an album, artist or playlist (rows that are albums link "b:ID"); \x07 / \x0e + video id: find that song's album / artist
- * (ys.found then says so, ys.id has its id). What follows \x1f or \x1e is for picoos (name, the way back). */
+ * an album, artist or playlist (rows that are albums, artists or playlists link "b:ID yPATH", their picture on
+ * yt3.googleusercontent.com, "b:ID lPATH" on lh3, or "b:ID iVIDEO" with that video's); \x07 / \x0e + video id: find that song's album / artist
+ * (ys.found then says so, ys.id has its id). What follows \x1f or \x1e is for the grid (name, the way back). */
 enum {YM_SONGS,YM_ALBUMS,YM_ARTISTS,YM_PLAYLISTS,YM_INSIDE,YM_ALBUM_OF,YM_ARTIST_OF};
 static int yts_mode(const char *q){
     if(q[0]!=2)return YM_SONGS;
@@ -19,12 +20,12 @@ static const char *yts_path_for(const char *q){
 static struct {
     unsigned char music,col,part; unsigned sep;
     unsigned char mode,artist,card,nav,browse,found,head; unsigned hdepth,hl; char by[28];
-    unsigned char pend,cap,arm,want,page,lines,done; /* pend: 1 id, 2 text, 3 browse id comes next; cap: 1 id, 2 title, 3 length, 4 channel, 5 the page's artist, 6 browse id; want: 2 title, 3 length, 4 channel, 5 artist */
+    unsigned char pend,cap,arm,want,page,lines,done; /* pend: 1 id, 2 text, 3 browse id comes next; cap: 1 id, 2 title, 3 length, 4 channel, 5 the page's artist, 6 browse id, 8 the picture's address; want: 2 title, 3 length, 4 channel, 5 artist */
     unsigned rdepth,seen,idl,tl,ll,cl,outn,outcap; char id[48],title[44],length[12],channel[28]; char *out;
-    unsigned char panel,olen; char olak[48],skip[12]; /* the album's own playlist id; the song a radio starts from, left out */
+    unsigned char panel,olen,picl; char pic[136],olak[48],skip[12]; /* the album's own playlist id; the song a radio starts from, left out */
     char *all; unsigned alln,allcap; /* set after yts_start: every song of the answer too, not only the page's */
 } ys;
-/* `query` words; page 0..: the rows 8*page+1 .. 8*page+8 */
+/* `query` words; page 0..: the rows 9*page+1 .. 9*page+9 */
 static void yts_start(char *out,unsigned cap,int page,const char *query){
     yth_reset(); ytj_reset(); memset(&ys,0,sizeof ys); ys.music=query[0]==2; ys.mode=(unsigned char)yts_mode(query);
     ys.artist=ys.mode==YM_INSIDE&&!memcmp(query+2,"UC",2);
@@ -63,9 +64,12 @@ static void yts_emit(void){ /* the result that just ended */
     while(ys.tl&&ys.title[ys.tl-1]==' ')ys.tl--;
     while(ys.cl&&ys.channel[ys.cl-1]==' ')ys.cl--;
     if(!ys.cl&&ys.hl){ memcpy(ys.channel,ys.by,ys.hl); ys.cl=ys.hl; } /* an album's rows do not name the artist: its top does */
-    char row[200];
-    int w=snprintf(row,sizeof row,"%8s %.*s\x1f%.*s\t%s%s%s\n",box||!ys.ll?"-":ys.length, /* "-": no length */(int)ys.tl,ys.title,(int)ys.cl,ys.channel,
-        box?"b:":ys.music?"https://music":"https://www",box?"":".youtube.com/watch?v=",ys.id);
+    char row[340],pic[128]=""; const char *at=strstr(ys.pic,".com/");
+    if(!box||!at||ys.picl>=sizeof ys.pic-1);
+    else if(!memcmp(ys.pic+8,"i.ytimg.com/vi/",15))snprintf(pic,sizeof pic," i%.11s",ys.pic+23); /* some playlists */
+    else if(!memcmp(ys.pic+8,"yt3.",4)||!memcmp(ys.pic+8,"lh3.",4))snprintf(pic,sizeof pic," %c%s",ys.pic[8],at+5); /* yt3.ggpht.com has the same pictures as yt3.googleusercontent.com */
+    int w=snprintf(row,sizeof row,"%8s %.*s\x1f%.*s\t%s%s%s%s\n",box||!ys.ll?"-":ys.length, /* "-": no length */(int)ys.tl,ys.title,(int)ys.cl,ys.channel,
+        box?"b:":ys.music?"https://music":"https://www",box?"":".youtube.com/watch?v=",ys.id,pic);
     if(w<=0||w>=(int)sizeof row)return;
     if(ys.all&&song&&ys.alln+(unsigned)w<ys.allcap){ memcpy(ys.all+ys.alln,row,(unsigned)w+1); ys.alln+=(unsigned)w; }
     if(shown&&ys.outn+(unsigned)w+2<ys.outcap){ memcpy(ys.out+ys.outn,row,(unsigned)w+1); ys.outn+=(unsigned)w; ys.lines++; }
@@ -84,6 +88,7 @@ static void yts_key(const char *k,unsigned len){
             else if(ys.want==5&&len==4&&!memcmp(k,"text",4))ys.pend=2;
             return;
         }
+        if(!ys.picl&&len==3&&!memcmp(k,"url",3)){ys.pend=5; return;} /* the first is the smallest picture */
         int top=yj.depth==ys.rdepth;
         if(ys.panel){
             if(top&&len==7&&!memcmp(k,"videoId",7))ys.pend=1;
@@ -116,7 +121,7 @@ static void yts_key(const char *k,unsigned len){
         else if(len==15&&!memcmp(k,"shortBylineText",15)){ys.want=4; ys.cl=0;}
     }else if(len==4&&!memcmp(k,"text",4)&&ys.want)ys.pend=2;
 }
-static void yts_sbegin(void){ ys.cap=ys.pend==1?1:ys.pend==2?ys.want:ys.pend==3?6:ys.pend==4?7:0; if(ys.cap==1||ys.cap==6)ys.idl=0; ys.pend=0; }
+static void yts_sbegin(void){ ys.cap=ys.pend==1?1:ys.pend==2?ys.want:ys.pend==3?6:ys.pend==4?7:ys.pend==5?8:0; if(ys.cap==1||ys.cap==6)ys.idl=0; ys.pend=0; }
 static void yts_send(void){
     if(ys.cap==6){
         if(ys.mode>=YM_ALBUM_OF){ if(!ys.found&&!memcmp(ys.id,ys.mode==YM_ALBUM_OF?"MPRE":"UC",ys.mode==YM_ALBUM_OF?4:2))ys.found=1; }
@@ -150,6 +155,7 @@ static void yts_chr(unsigned c){
     case 2: if(c>=32&&c<127&&ys.tl<40&&!(c==' '&&(!ys.tl||ys.title[ys.tl-1]==' ')))ys.title[ys.tl++]=(char)c; break; /* the screen has no emoji */
     case 3: if(ys.ll<10&&((c>='0'&&c<='9')||c==':'))ys.length[ys.ll++]=(char)c; ys.length[ys.ll]=0; break;
     case 4: if(c>=32&&c<127&&ys.cl<24)ys.channel[ys.cl++]=(char)c; break;
+    case 8: if(c=='=')ys.cap=0; else if(c>32&&c<127&&ys.picl<sizeof ys.pic-1){ys.pic[ys.picl++]=(char)c; ys.pic[ys.picl]=0;} break; /* after the = comes its size */
     case 5: if(c>=32&&c<127&&ys.hl<24)ys.by[ys.hl++]=(char)c; break;
     }
 }
@@ -158,7 +164,7 @@ static void yts_numend(void){}
 static int yts_punct(unsigned char c){
     ys.pend=0;
     if(ys.found)return 1;
-    if(c=='{'){ if(ys.arm){ys.card=ys.arm==2; ys.panel=ys.arm==3; ys.arm=0; ys.nav=ys.browse=0; ys.rdepth=yj.depth+1; ys.idl=ys.tl=ys.ll=ys.cl=0; ys.col=ys.part=0; ys.sep=0; ys.want=0; ys.length[0]=0;} }
+    if(c=='{'){ if(ys.arm){ys.card=ys.arm==2; ys.panel=ys.arm==3; ys.arm=0; ys.nav=ys.browse=0; ys.rdepth=yj.depth+1; ys.idl=ys.tl=ys.ll=ys.cl=ys.picl=0; ys.pic[0]=0; ys.col=ys.part=0; ys.sep=0; ys.want=0; ys.length[0]=0;} }
     else if(c=='}'&&ys.rdepth){
         if(yj.depth+1==ys.rdepth){ys.rdepth=0; yts_emit(); return ys.done;}
         if(yj.depth==ys.rdepth)ys.want=ys.nav=0; /* the title, length or channel object is over */

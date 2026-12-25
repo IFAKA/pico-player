@@ -1,6 +1,6 @@
 /* The pictures of the video search: a 3x3 grid to choose from, and the loading screen of the one chosen (its title
  * and a bar that never stops). Part of play.c. The JPEG reader takes only what i.ytimg.com sends
- * (baseline, 4:2:0, up to 320x180). All its memory is pictures[], which the video decoder is not using yet. */
+ * (baseline, up to 120x90; 4:2:0 as YouTube's, or 4:4:4 as the covers'). All its memory is pictures[], which the video decoder is not using yet. */
 #pragma GCC push_options
 #pragma GCC optimize ("Os") /* the player's slot in flash is nearly full */
 #include <stddef.h>
@@ -59,7 +59,7 @@ static uint16_t rgb(int y,int cb,int cr){
     return (r&0xF8)<<8|(g&0xFC)<<3|b>>3;
 }
 static int thumb_read(const uint8_t *d,unsigned n){ /* 1 = it is in T->px */
-    const uint8_t *p=d+2,*end=d+n; int sized=0;
+    const uint8_t *p=d+2,*end=d+n; int half=0; /* 2: colour at half size, 1: at full size */
     if(n<4||d[0]!=0xFF||d[1]!=0xD8)return 0;
     memset(T,0,offsetof(thumb_t,px));
     while(p+4<=end&&p[0]==0xFF){
@@ -72,20 +72,21 @@ static int thumb_read(const uint8_t *d,unsigned n){ /* 1 = it is in T->px */
             memcpy(h->sym,s,total); s+=total;
         }
         else if(m==0xC0){
-            if(len<17||s[5]!=3||s[7]!=0x22||s[10]!=0x11||s[13]!=0x11)return 0;
+            if(len<17||s[5]!=3||(s[7]!=0x22&&s[7]!=0x11)||s[10]!=0x11||s[13]!=0x11)return 0;
             T->h_=s[1]<<8|s[2]; T->w=s[3]<<8|s[4]; if(!T->w||!T->h_||T->w>JW||T->h_>JH)return 0;
-            for(int i=0;i<3;i++)T->c[i].q=s[8+i*3]&3; sized=1;
+            for(int i=0;i<3;i++)T->c[i].q=s[8+i*3]&3; half=s[7]&3;
         }
         else if(m==0xDA){
-            if(!sized||len<12||s[0]!=3)return 0;
+            if(!half||len<12||s[0]!=3)return 0;
             for(int i=0;i<3;i++){T->c[i].dc=s[2+i*2]>>4&3; T->c[i].ac=s[2+i*2]&3;}
             T->p=e; T->end=end;
-            for(int my=0;my<(T->h_+15)/16;my++)for(int mx=0;mx<(T->w+15)/16;mx++){
-                for(int i=0;i<4;i++)block(0,T->y+(i>>1)*128+(i&1)*8,16);
+            int m8=8*half; /* the side of the square that is coded together */
+            for(int my=0;my<T->h_;my+=m8)for(int mx=0;mx<T->w;mx+=m8){
+                for(int i=0;i<half*half;i++)block(0,T->y+(i>>1)*128+(i&1)*8,16);
                 block(1,T->cb,8); block(2,T->cr,8);
-                for(int y=0;y<16&&my*16+y<T->h_;y++)for(int x=0;x<16&&mx*16+x<T->w;x++){
-                    uint16_t c=rgb(T->y[y*16+x],T->cb[(y/2)*8+x/2],T->cr[(y/2)*8+x/2]);
-                    T->px[(my*16+y)*T->w+mx*16+x]=c>>8|c<<8; /* the screen takes the high byte first */
+                for(int y=0;y<m8&&my+y<T->h_;y++)for(int x=0;x<m8&&mx+x<T->w;x++){
+                    int at=y/half*8+x/half; uint16_t c=rgb(T->y[y*16+x],T->cb[at],T->cr[at]);
+                    T->px[(my+y)*T->w+mx+x]=c>>8|c<<8; /* the screen takes the high byte first */
                 }
             }
             return 1;
@@ -133,6 +134,9 @@ int grid_link(const char *rows,int i,char *out,unsigned cap){
     row_t r; if(!row_get(rows,i,&r)||r.linklen<=0||(unsigned)r.linklen>=cap)return 0;
     memcpy(out,r.link,r.linklen); out[r.linklen]=0; return 1;
 }
+void grid_words(const char *rows,int i,char title[108],char by[30]){
+    row_t r={0}; row_get(rows,i,&r); strcpy(title,r.title); strcpy(by,r.by);
+}
 static const char *line_of(char *out,int w,const char *s){ /* up to w letters into out, broken between words; returns the rest */
     int n=strlen(s),k=n;
     if(n>w){k=w; while(k>w/2&&s[k]!=' ')k--; if(s[k]!=' ')k=w;}
@@ -167,9 +171,16 @@ void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: it
     if(!row_get(rows,sel,&r))return;
     frame_of(sel,C_CYAN);
     line_of(a,53,r.title); snprintf(b,sizeof b,"%-53s",a); text(1,LCD_H-17,1,b,C_WHITE);
+    if(r.link[0]=='b'||!strncmp(r.link,"https://music",13)){ /* songs, albums, artists, playlists: more keys */
+        snprintf(b,sizeof b,"%-40.40s e/w queue %2d",r.title,page+1); text(1,LCD_H-17,1,b,C_WHITE);
+        snprintf(a,sizeof a,"%s%s%s",r.length[0]=='-'?"":r.length,r.length[0]=='-'?"":"  ",r.by);
+        snprintf(b,sizeof b,"%-20.20s sart kind  oi album/by  n/p b /q",a); text(1,LCD_H-8,1,b,C_GREY);
+        return;
+    }
     snprintf(a,sizeof a,"%s  %s",r.length,r.by);
     snprintf(b,sizeof b,"%-25.25s hjkl n/p %d / find q out",a,page+1); text(1,LCD_H-8,1,b,C_GREY);
 }
+void grid_say(const char *s){ char b[54]; snprintf(b,sizeof b,"%-53.53s",s); text(1,LCD_H-8,1,b,C_CYAN); } /* until the next move */
 int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
     row_t r; int n=0; kept=0;
     while(n<9&&row_get(rows,n,&r))n++;
@@ -244,12 +255,6 @@ void wait_box(void){
 void grid_wait(const char *rows){ /* rows: the list that is saved, 0 = not known yet */
     load_end(); lcd_bar(0,1,0); kept=0; dimmed=1;
     for(int i=0;i<9;i++)cell_show(rows,i);
-    wait_box();
-}
-void list_wait(void){ /* the same for songs: their list is picoos's, two lines each */
-    static const uint8_t w[]={120,170,96,140,110,180,130,104};
-    load_end(); lcd_bar(0,1,0); rect(0,2,72,4,0x2104);
-    for(int i=0;i<8;i++){rect(18,11+16*i,w[i],4,0x2104); rect(18,19+16*i,w[7-i]/2,4,0x18C3);}
     wait_box();
 }
 void load_say(const char *t){ char b[24]; snprintf(b,sizeof b,"%-20.20s",t); text(8,TY+TH+12,1,b,C_GREY); }

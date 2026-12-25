@@ -17,7 +17,8 @@ Terms of Service; use it at your own risk.
 
 `yt WORDS` plays videos, `music WORDS` plays songs (shown as their cover). After an album or playlist, its radio plays on.
 Keys: space pause, arrows or `hjkl` jump (left/right 10 s, down/up 60 s), `n` next, `b` list, `/` new search, `q` quit.
-A video search shows a 3x3 grid of thumbnails: 1-9 play, arrows or `hjkl` and Enter choose, `n`/`p` page. The chosen picture grows to full size while the video loads.
+A search shows a 3x3 grid of pictures: 1-9 play, arrows or `hjkl` and Enter choose, `n`/`p` page. The chosen picture grows to full size while the video loads.
+In the music grid also: `s a r t` songs, albums, artists, playlists; `o`/`i` the song's album or artist; `e`/`w` add it to the queue or play it next.
 
 ## Hardware
 
