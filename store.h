@@ -36,6 +36,8 @@ int loading_screen(void);        /* restart into the search box */
 void box_draw(int music,const char *words,int up);
 int box_key(char *words,unsigned cap,int *changed);
 #define PICTURES 221184
+#define NAL_MAX 18432 /* the biggest compressed picture seen at 144p is 16350 */
+extern unsigned char nal[NAL_MAX+8]; /* where a video's next picture gathers; Pinterest plays none and keeps its names there */
 extern unsigned char pictures[PICTURES]; /* the video decoder's memory; free while there is no video */
 void rect(int x,int y,int w,int h,int colour);
 void text(int x,int y,int scale,const char *s,int colour);

@@ -94,8 +94,7 @@ static void show_held(void){if(held.y){held.due=seen++; push(&held); held.y=0;}}
 #ifdef BENCH
 static volatile unsigned tdec[2],ndec[2],wdec[2];
 #endif
-#define NAL_MAX 18432 /* the biggest seen at 144p is 16350 */
-static unsigned char nal[NAL_MAX+8] __attribute__((aligned(4))); /* the decoder works in it, and needs 8 more */ static unsigned len,skipped; static int fresh,left_out; static iv_obj_t *dec;
+unsigned char nal[NAL_MAX+8] __attribute__((aligned(4))); /* the decoder works in it, and needs 8 more */ static unsigned len,skipped; static int fresh,left_out; static iv_obj_t *dec;
 static void emit(void){
     if(!len)return;
     int type=nal[4]&31; isb=type==1&&!(nal[4]&0x60);

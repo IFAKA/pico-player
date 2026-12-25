@@ -10,7 +10,7 @@
 #define ARENA (PICTURES-IDX_CAP)
 #define IDX ((pj_idx*)(pictures+ARENA))
 #define FILE_MAX (136*1024u)       /* the biggest 736 px file seen was 124 KB; a bigger one is shown from 474 px */
-static char pin[PINS][PIN_NAME]; static int npins;
+static char (*const pin)[PIN_NAME]=(void*)nal; static int npins; /* PINS names */
 static struct {unsigned char *to; unsigned cap,len,got,hl; int body,search,done;} dl;
 static unsigned char *file; static unsigned file_len;
 /* ---- the search answer: find each pin's 236 px picture ---- */
@@ -102,7 +102,8 @@ static void pin_search(const char *words){
  * bigger one does not fit. */
 #define VW 320
 #define VH 240
-static uint16_t pline[VW];
+static uint16_t *const pline=(void*)(nal+PINS*PIN_NAME); /* VW pixels */
+_Static_assert(PINS*PIN_NAME%4==0&&PINS*PIN_NAME+VW*2<=NAL_MAX,"the names and a line fit where a video's picture goes");
 static void pin_push(int x,int y,int w){ /* pline, the screen takes the high byte first */
     for(int i=0;i<w;i++)pline[i]=pline[i]>>8|pline[i]<<8;
     lcd_blit(x,y,w,1,(const uint8_t*)pline);
