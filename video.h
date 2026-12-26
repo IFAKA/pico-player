@@ -217,6 +217,7 @@ static void film_tick(int spare){ /* everywhere core 0 waits. spare: ms until th
     if(spare>10)film_step();
     else for(int i=0;i<12&&sound_room()>fm.most/2&&film_step();i++)os->sound_poll(); /* little waits: the sound goes first */
 }
+static void nap(void){unsigned from=os->millis(); os->sleep(1); st.slept+=os->millis()-from;}
 static void film_hold(void){ if(film_run){film_run=0; sound_play(0);} }
 static void pause_play(void){
     unsigned from=os->millis(); film_hold();
@@ -255,7 +256,7 @@ static int watch(void){
             if(broke){load_end(); trouble(broke==1?"video: not enough memory":"video: no decoder"); return A_FAILED;}
             if(dead){load_end(); trouble("connection lost"); return A_FAILED;}
             if(!started&&os->millis()-begun_at>30000u){load_end(); trouble("no picture came"); return A_FAILED;}
-            pump(); film_tick(1000); keys(); os->sleep(1);
+            pump(); film_tick(1000); keys(); nap();
             if(os->millis()-waited>250&&qr==qw){st.nopic+=film_run; film_hold();} /* no picture: the sound waits for it */
             if(film&&!film_run&&qr!=qw&&os->millis()-waited>8000u)film_lose("no sound came");
             if(started&&!stalled&&os->millis()-waited>700){osd_open(); status("buffering..."); stalled=1; waited=os->millis();}
@@ -281,7 +282,7 @@ static int watch(void){
         lag=behind>0&&behind<=(film_run?1000:200)?behind:0;
         if(clocked){ if(film_run&&behind>250)film_hold(); }
         else if(behind>200)t0+=(unsigned)behind+frame_us/1000;
-        for(int left;(left=(int)(at-os->millis()))>0&&(clocked||behind<=200);){pump(); film_tick(left); os->sleep(1);}
+        for(int left;(left=(int)(at-os->millis()))>0&&(clocked||behind<=200);){pump(); film_tick(left); nap();}
         film_tick(0);
         /* late, or little sound waits: this picture is not drawn, but one of four always is */
         static unsigned in_a_row; int skip=film_run&&(behind>2*(int)(frame_us/1000)||film_low())&&++in_a_row%4;
@@ -300,8 +301,8 @@ static int watch(void){
         st.skip+=skip;
         if(frozen||(!skip&&(!cover||dirty))){unsigned from=os->millis(); show(); st.shown++; st.show_ms+=os->millis()-from;}
         if(film&&os->millis()-st.at>=5000u){ /* to the computer: USB, kept by PICOOS_LOG */
-            char b[200]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u\r\n",
-                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr));
+            char b[240]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u free %u recv %u empty %u\r\n",
+                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr),st.slept,st.recv_ms,st.empty_ms);
             tell(b); unsigned asked_at=st.asked_at; memset(&st,0,sizeof st); st.at=os->millis(); st.asked_at=asked_at; /* one may be on its way */
         } /* a cover does not move: only when the clock or the controls change */
         if(dirty){paint_sides(); dirty=0;}
@@ -324,6 +325,7 @@ static void video_words(void){ /* this video's words and the next one's link, fr
 /* /player once for both addresses. url: the picture's; `two` if the sound's is on the same server. 0 = no picture */
 static int resolve_both(void){
     ytp_itag2=small_sound?139:140; ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
+    {char b[64]; snprintf(b,sizeof b,"\r\nstats: pick asked %d got %u saw %u both %d\r\n",small_sound?139:140,ytp_kept==160?yp.itag:ytp_kept,ytp_saw,both); tell(b);}
     if(!both){ if(act||ytp_kept!=160)return 0; strcpy(url,ytp_keep); return split(); }
     char *picture_at=ytp_kept==160?ytp_keep:url,*sound_at=ytp_kept==160?url:ytp_keep;
     const char *a=strchr(picture_at+8,'/'),*b=strchr(sound_at+8,'/');

@@ -250,7 +250,7 @@ static int connect_media(void){ /* ask for everything from byte `got` on; 1 = it
 }
 static void relink(unsigned at){shut(); linked=0; retry_at=at; turns_again();}
 /* MEASURING why a video's sound stutters; goes once that is known. waited: ms with no piece coming, only a question out */
-static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip;} st;
+static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip,slept,recv_ms,empty_at,empty_ms;} st;
 static int ask_piece(unsigned now){ /* the next one, if it is its time; 0 = the connection is lost */
     static char tail[256]; int t=turns_next(tail,sizeof tail,host); if(t<0)return 1;
     const char *at=t?tk[1].path:path;
@@ -274,7 +274,11 @@ static void pump_two(void){ /* the same for turns.h: one connection, kept, piece
         if(!ask_piece(now)){relink(now); return;}
         if(!tn.asked){heard_at=now; return;} /* the rings are full: silence is ours */
         if(tn.at==tn.end){
+            unsigned r0=os->millis();
             long k=os->link_recv(chunk,sizeof chunk,0);
+            unsigned r1=os->millis(); st.recv_ms+=r1-r0;
+            if(!k&&!st.empty_at)st.empty_at=r1;
+            if(k>0&&st.empty_at){st.empty_ms+=r1-st.empty_at; st.empty_at=0;} /* a piece asked, nothing there */
             if(k<0||(!k&&now-heard_at>8000u)){relink(now); return;}
             if(!k)return;
             tn.at=0; tn.end=(unsigned short)k; heard_at=now;
