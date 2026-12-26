@@ -151,6 +151,10 @@ def test_film_two_cores_make_the_sound():
     r = subprocess.run([str(c) for c in (OUT / "film_race", "two", noise, one)], capture_output=True, timeout=30)
     assert not r.returncode and b"data race" not in r.stderr, r.stderr.decode()[:1500]
 
+def test_screen_pixels_are_the_formula():
+    sh("cc", "-O1", "-Wall", "-Werror", "-fsanitize=address,undefined", "-o", OUT / "paint_test", HERE / "paint_test.c")
+    sh(OUT / "paint_test")
+
 def test_film_refused_sound_leaves_the_picture():
     pcm, log, bad = film("refuse")
     assert not bad and "sound off" in log and not pcm, log

@@ -389,7 +389,25 @@ static void dct4(float *x,aac_work *work,int m){
         work[2*r]=re*c-im*s; work[2*r+1]=re*s+im*c;
         int bit=half>>1; while(r&bit){r^=bit; bit>>=1;} r|=bit; /* r counts with its bits reversed */
     }
-    for(int len=2;len<=half;len*=2){
+    for(aac_work *u=work;u<work+2*half;u+=8){ /* the first two rounds in one: they turn by a quarter at most, nothing to multiply */
+        float ar=u[0]+u[2],ai=u[1]+u[3],br=u[0]-u[2],bi=u[1]-u[3],cr=u[4]+u[6],ci=u[5]+u[7],dr=u[4]-u[6],di=u[5]-u[7];
+        u[0]=ar+cr; u[1]=ai+ci; u[4]=ar-cr; u[5]=ai-ci; u[2]=br+di; u[3]=bi-dr; u[6]=br-di; u[7]=bi+dr;
+    }
+    int len=8;
+    for(;len*2<=half;len*=4){ /* then two rounds at a time: half the loads and stores */
+        int s1=512/len,s2=s1/2,q=len/2;
+        for(int j=0;j<q;j++){
+            const float *t1=aac_tab.fft+2*j*s1,*t2=aac_tab.fft+2*j*s2; float c1=t1[0],n1=t1[1],c2=t2[0],n2=t2[1];
+            for(aac_work *u=work+2*j;u<work+2*half;u+=4*len){
+                aac_work *v=u+len,*w=v+len,*x=w+len;
+                float vr=v[0]*c1-v[1]*n1,vi=v[0]*n1+v[1]*c1,xr=x[0]*c1-x[1]*n1,xi=x[0]*n1+x[1]*c1;
+                float ar=u[0]+vr,ai=u[1]+vi,br=u[0]-vr,bi=u[1]-vi,cr=w[0]+xr,ci=w[1]+xi,dr=w[0]-xr,di=w[1]-xi;
+                float er=cr*c2-ci*n2,ei=cr*n2+ci*c2,fr=dr*n2+di*c2,fi=di*n2-dr*c2; /* d turned a quarter further */
+                u[0]=ar+er; u[1]=ai+ei; w[0]=ar-er; w[1]=ai-ei; v[0]=br+fr; v[1]=bi+fi; x[0]=br-fr; x[1]=bi-fi;
+            }
+        }
+    }
+    if(len<=half){ /* one round is left */
         int stride=512/len;
         for(int j=0;j<len/2;j++){
             float c=aac_tab.fft[2*j*stride],s=aac_tab.fft[2*j*stride+1];

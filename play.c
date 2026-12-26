@@ -192,8 +192,9 @@ static int hinted,osd_on,dirty,want_pause,frozen,dma_ch;
 #define C_DIM 0x7C72
 #define C_CYAN 0x073F
 #define C_TRACK 0x29E8
-static uint16_t line[2][LCD_W*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[LCD_W];
-static inline int c8(int v){return v<0?0:v>255?255:v;}
+static uint16_t line[2][LCD_W*2] __attribute__((aligned(4)));
+#include "paint.h"
+_Static_assert(LCD_W<=PAINT_W,"paint.h");
 /* The controls, as in the drawing: 7x7 icons, a bit a pixel, the left one highest. */
 static const uint8_t ic_play[7]={0x60,0x78,0x7E,0x7F,0x7E,0x78,0x60},ic_pause[7]={0x66,0x66,0x66,0x66,0x66,0x66,0x66},
     ic_wait[7]={0x7F,0x22,0x14,0x08,0x14,0x22,0x7F},ic_next[7]={0x45,0x65,0x75,0x7F,0x75,0x65,0x45},ic_list[7]={0x7F,0,0,0x7F,0,0,0x7F},
@@ -234,16 +235,14 @@ static void __noinline overlay(uint16_t *o,int sy,int x0,int w){ /* in flash: RA
 }
 static void film_radio(void);
 static void __not_in_flash_func(show)(int dma){
+    const uint16_t *last=0; int had=-1; /* the row before, and which of the video's it is */
     for(int y=0,b=0;y<dh;y+=2,b^=1){
         if(film==1&&y%32==0)film_radio(); /* every 3 ms */
         uint16_t *o=line[b];
         for(int k=0;k<2;k++){
             int sy=(y+k)*fh/dh; const uint8_t *py=fy+sy*fys,*puv=fuv+(sy>>1)*fuvs;
-            for(int x=0;x<dw;x++){
-                int sx=xs[x],l=ty[py[sx]],u=puv[sx&~1],v=puv[sx|1];
-                int r=c8((l+tv_r[v])>>6),g=c8((l+tv_g[v]+tu_g[u])>>6),bl=c8((l+tu_b[u])>>6);
-                *o++=__builtin_bswap16((uint16_t)((r>>3)<<11|(g>>2)<<5|bl>>3));
-            }
+            if(sy==had&&!osd_on)memcpy(o,last,dw*2); else paint_row(o,py,puv,fw,dw); /* a small video's rows come twice */
+            last=o; had=sy; o+=dw;
             overlay(o-dw,py0+y+k,px0,dw);
         }
         if(!frozen){srow=(y+2)*fh/dh&~1; __sev();} /* the decoder may write over these rows now */
@@ -556,7 +555,7 @@ int main(void){
     int dma=dma_ch=dma_claim_unused_channel(true); dma_channel_config c=dma_channel_get_default_config(dma);
     channel_config_set_transfer_data_size(&c,DMA_SIZE_8); channel_config_set_dreq(&c,spi_get_dreq(spi0,true));
     dma_channel_configure(dma,&c,&spi_get_hw(spi0)->dr,0,0,false);
-    for(int i=0;i<256;i++){ty[i]=(i-16)*75+32; tv_r[i]=(i-128)*102; tv_g[i]=(i-128)*-52; tu_g[i]=(i-128)*-25; tu_b[i]=(i-128)*129;}
+    paint_begin();
     extern char __StackLimit,end; printf("free for decoder: %u KB\n",(unsigned)(&__StackLimit-&end)/1024);
     if(film){sound_drop(); film_begin(film_at);}
     multicore_launch_core1_with_stack(decode,stack1,sizeof stack1);
@@ -600,7 +599,7 @@ int main(void){
             if((long)fw*LCD_H>(long)fh*LCD_W){dw=LCD_W; dh=(int)((long)LCD_W*fh/fw);} else {dh=LCD_H; dw=(int)((long)LCD_H*fw/fh);}
             dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>LCD_W)dw=LCD_W;
             px0=(LCD_W-dw)/2; py0=(LCD_H-dh)/2;
-            for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
+            paint_size(fw,dw);
             if(has_thumb&&dw==LCD_W){has_thumb=0; rect(0,0,LCD_W,py0,0); rect(0,py0+dh,LCD_W,LCD_H-py0-dh,0);} /* black round it; the picture stays till the video covers it */
             else lcd_bar(0,1,0); /* black round it; wipes the loading words */
             osd_on=0; hinted=0;
