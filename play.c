@@ -42,7 +42,7 @@ static const struct core *os;
 #define THUMBS (132*1024)     /* grid.h's pictures; while a song plays, the song decoder's memory sits over the grid's */
 #define SPEAKER (48*1024)     /* what waits for the headphones */
 #define SONG_RING 24576u      /* a song's bytes, and the rows of a list */
-#define VIDEO_RING 16384u     /* a video's bytes not decoded yet; the network holds the rest */
+#define VIDEO_RING 8192u      /* a video's bytes not decoded yet; the network holds the rest */
 #define LIST_CAP 3840
 #define ALL_CAP (12*1024-512) /* a whole album or playlist */
 /* The big memory, once. A run is videos, songs or pins and never changes: nothing of another kind is live in it, core 1 runs
