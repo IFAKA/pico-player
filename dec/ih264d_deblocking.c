@@ -39,6 +39,7 @@
 #include "ih264d_format_conv.h"
 #include "ih264d_deblocking.h"
 #include "ih264d_tables.h"
+#include "fast.h"
 
 /*!
  *************************************************************************
@@ -390,7 +391,7 @@ void ih264d_filter_boundary_top_nonmbaff(dec_struct_t *ps_dec,
 
 }
 
-void ih264d_deblock_mb_nonmbaff(dec_struct_t *ps_dec,
+HOT void ih264d_deblock_mb_nonmbaff(dec_struct_t *ps_dec,
                                 tfr_ctxt_t * ps_tfr_cxt,
                                 WORD8 i1_cb_qp_idx_ofst,
                                 WORD8 i1_cr_qp_idx_ofst,
@@ -1158,7 +1159,7 @@ void ih264d_deblock_picture_progressive(dec_struct_t * ps_dec)
  **************************************************************************
  */
 
-WORD8 ih264d_set_deblocking_parameters(deblk_mb_t * ps_cur_mb,
+HOT WORD8 ih264d_set_deblocking_parameters(deblk_mb_t * ps_cur_mb,
                                        dec_slice_params_t * ps_slice,
                                        UWORD8 u1_mb_ngbr_availablity,
                                        UWORD8 u1_mb_field_decoding_flag)
@@ -1192,7 +1193,7 @@ WORD8 ih264d_set_deblocking_parameters(deblk_mb_t * ps_cur_mb,
     return (0);
 }
 
-void ih264d_copy_intra_pred_line(dec_struct_t *ps_dec,
+HOT void ih264d_copy_intra_pred_line(dec_struct_t *ps_dec,
                                  dec_mb_info_t *ps_cur_mb_info,
                                  UWORD32 nmb_index)
 {

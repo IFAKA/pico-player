@@ -45,6 +45,7 @@
 #include "ih264d_cabac.h"
 #include "ih264d_defs.h"
 #include "ih264d_tables.h"
+#include "fast.h"
 
 /*****************************************************************************/
 /*                                                                           */
@@ -1388,7 +1389,7 @@ void ih264d_get_mbaff_neighbours(dec_struct_t * ps_dec,
  *
  **************************************************************************
  */
-void ih264d_transfer_mb_group_data(dec_struct_t * ps_dec,
+HOT void ih264d_transfer_mb_group_data(dec_struct_t * ps_dec,
                                    const UWORD32 u4_num_mbs,
                                    const UWORD32 u4_end_of_row, /* Cur n-Mb End of Row Flag */
                                    const UWORD32 u4_end_of_row_next /* Next n-Mb End of Row Flag */

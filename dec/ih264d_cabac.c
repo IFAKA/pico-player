@@ -43,6 +43,7 @@
 #include "ih264d_tables.h"
 #include "ih264d_parse_cabac.h"
 #include "ih264d_tables.h"
+#include "fast.h"
 
 
 
@@ -239,7 +240,7 @@ void ih264d_init_cabac_contexts(UWORD8 u1_slice_type, dec_struct_t * ps_dec)
  **************************************************************************
  */
 
-UWORD32 ih264d_decode_bin(UWORD32 u4_ctx_inc,
+HOT UWORD32 ih264d_decode_bin(UWORD32 u4_ctx_inc,
                           bin_ctxt_model_t *ps_src_bin_ctxt,
                           dec_bit_stream_t *ps_bitstrm,
                           decoding_envirnoment_t *ps_cab_env)

@@ -63,6 +63,7 @@
 #include "ithread.h"
 #include "ih264d_utils.h"
 #include "ih264d_format_conv.h"
+#include "fast.h"
 
 void ih264d_init_cabac_contexts(UWORD8 u1_slice_type, dec_struct_t * ps_dec);
 void ih264d_deblock_mb_level(dec_struct_t *ps_dec,
@@ -800,7 +801,7 @@ void ih264d_update_nnz_for_skipmb(dec_struct_t * ps_dec,
 /*         13 07 2002   Jay             Draft                                */
 /*                                                                           */
 /*****************************************************************************/
-WORD32 ih264d_parse_inter_slice_data_cabac(dec_struct_t * ps_dec,
+HOT WORD32 ih264d_parse_inter_slice_data_cabac(dec_struct_t * ps_dec,
                                            dec_slice_params_t * ps_slice,
                                            UWORD16 u2_first_mb_in_slice)
 {

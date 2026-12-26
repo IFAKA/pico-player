@@ -27,6 +27,7 @@
 #include "string.h"
 #include "ih264d_debug.h"
 #include "ih264d_tables.h"
+#include "fast.h"
 
 UWORD16 ih264d_update_csbp_8x8(UWORD16 u2_luma_csbp)
 {
@@ -107,7 +108,7 @@ UWORD16 ih264d_update_csbp_8x8(UWORD16 u2_luma_csbp)
 #define CSBP_LEFT_BLOCK_MASK 0x1111
 #define CSBP_RIGHT_BLOCK_MASK 0x8888
 
-void ih264d_fill_bs2_horz_vert(UWORD32 *pu4_bs, /* Base pointer of BS table */
+HOT void ih264d_fill_bs2_horz_vert(UWORD32 *pu4_bs, /* Base pointer of BS table */
                                WORD32 u4_left_mb_csbp, /* csbp of left mb */
                                WORD32 u4_top_mb_csbp, /* csbp of top mb */
                                WORD32 u4_cur_mb_csbp, /* csbp of current mb */
@@ -1140,7 +1141,7 @@ void ih264d_fill_bs_xtra_top_edge(UWORD32 *pu4_bs, /* Base pointer of BS table *
 /*                      ITTIAM                                               */
 /*****************************************************************************/
 
-void ih264d_compute_bs_non_mbaff(dec_struct_t * ps_dec,
+HOT void ih264d_compute_bs_non_mbaff(dec_struct_t * ps_dec,
                                  dec_mb_info_t * ps_cur_mb_info,
                                  const UWORD16 u2_mbxn_mb)
 {

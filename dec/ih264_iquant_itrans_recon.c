@@ -113,7 +113,7 @@
 *
 *******************************************************************************
 */
-HOT void ih264_iquant_itrans_recon_4x4(WORD16 *pi2_src,
+void ih264_iquant_itrans_recon_4x4(WORD16 *pi2_src,
                                    UWORD8 *pu1_pred,
                                    UWORD8 *pu1_out,
                                    WORD32 pred_strd,

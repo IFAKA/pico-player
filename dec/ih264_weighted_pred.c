@@ -100,7 +100,7 @@
 *
 *******************************************************************************
 */
-HOT void ih264_default_weighted_pred_luma(UWORD8 *pu1_src1,
+void ih264_default_weighted_pred_luma(UWORD8 *pu1_src1,
                                       UWORD8 *pu1_src2,
                                       UWORD8 *pu1_dst,
                                       WORD32 src_strd1,
@@ -163,7 +163,7 @@ HOT void ih264_default_weighted_pred_luma(UWORD8 *pu1_src1,
 *
 *******************************************************************************
 */
-HOT void ih264_default_weighted_pred_chroma(UWORD8 *pu1_src1,
+void ih264_default_weighted_pred_chroma(UWORD8 *pu1_src1,
                                         UWORD8 *pu1_src2,
                                         UWORD8 *pu1_dst,
                                         WORD32 src_strd1,

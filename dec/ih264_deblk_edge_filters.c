@@ -588,7 +588,7 @@ void ih264_deblk_chroma_horz_bs4_bp(UWORD8 *pu1_src,
 *
 ******************************************************************************
 */
-HOT void ih264_deblk_luma_vert_bslt4(UWORD8 *pu1_src,
+void ih264_deblk_luma_vert_bslt4(UWORD8 *pu1_src,
                                  WORD32 src_strd,
                                  WORD32 alpha,
                                  WORD32 beta,
@@ -750,7 +750,7 @@ void ih264_deblk_chroma_vert_bslt4_bp(UWORD8 *pu1_src,
 *
 ******************************************************************************
 */
-HOT void ih264_deblk_luma_horz_bslt4(UWORD8 *pu1_src,
+void ih264_deblk_luma_horz_bslt4(UWORD8 *pu1_src,
                                  WORD32 src_strd,
                                  WORD32 alpha,
                                  WORD32 beta,
@@ -1565,7 +1565,7 @@ void ih264_deblk_chroma_horz_bs4(UWORD8 *pu1_src,
 *
 ******************************************************************************
 */
-HOT void ih264_deblk_chroma_vert_bslt4(UWORD8 *pu1_src,
+void ih264_deblk_chroma_vert_bslt4(UWORD8 *pu1_src,
                                    WORD32 src_strd,
                                    WORD32 alpha_cb,
                                    WORD32 beta_cb,
@@ -1626,7 +1626,7 @@ HOT void ih264_deblk_chroma_vert_bslt4(UWORD8 *pu1_src,
 *
 ******************************************************************************
 */
-HOT void ih264_deblk_chroma_horz_bslt4(UWORD8 *pu1_src,
+void ih264_deblk_chroma_horz_bslt4(UWORD8 *pu1_src,
                                    WORD32 src_strd,
                                    WORD32 alpha_cb,
                                    WORD32 beta_cb,

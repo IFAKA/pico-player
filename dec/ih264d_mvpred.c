@@ -48,6 +48,7 @@
 #include "ih264d_mvpred.h"
 #include "ih264d_inter_pred.h"
 #include "ih264d_tables.h"
+#include "fast.h"
 
 /*!
  **************************************************************************
@@ -72,7 +73,7 @@
  **************************************************************************
  */
 
-void ih264d_get_motion_vector_predictor(mv_pred_t * ps_result,
+HOT void ih264d_get_motion_vector_predictor(mv_pred_t * ps_result,
                                         mv_pred_t **ps_mv_pred,
                                         UWORD8 u1_ref_idx,
                                         UWORD8 u1_B,
@@ -1165,7 +1166,7 @@ UWORD8 ih264d_mvpred_mbaff(dec_struct_t *ps_dec,
 
 
 
-void ih264d_rep_mv_colz(dec_struct_t *ps_dec,
+HOT void ih264d_rep_mv_colz(dec_struct_t *ps_dec,
                         mv_pred_t *ps_mv_pred_src,
                         mv_pred_t *ps_mv_pred_dst,
                         UWORD32 u4_sub_mb_num,

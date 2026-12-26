@@ -58,6 +58,7 @@
 #include "ih264d_parse_islice.h"
 #include "ih264d_process_bslice.h"
 #include "ih264d_process_intra_mb.h"
+#include "fast.h"
 void app_row(const UWORD8 *base, int row); /* play.c */
 
 void ih264d_init_cabac_contexts(UWORD8 u1_slice_type, dec_struct_t * ps_dec);
@@ -330,7 +331,7 @@ WORD32 ih264d_mv_pred_ref_tfr_nby2_pmb(dec_struct_t * ps_dec,
 }
 
 
-WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
+HOT WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
                                    UWORD32 u4_mb_idx,
                                    UWORD32 u4_num_mbs,
                                    UWORD32 u4_num_mbs_next,

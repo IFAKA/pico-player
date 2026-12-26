@@ -46,6 +46,7 @@
 #include "ih264d_debug.h"
 #include "ih264d_tables.h"
 #include "ih264d_mb_utils.h"
+#include "fast.h"
 
 
 void ih264d_pad_on_demand(pred_info_t *ps_pred, UWORD8 lum_chrom_blk);
@@ -107,7 +108,7 @@ void ih264d_copy_2d1d(UWORD8 *puc_src,
  *    None
  **************************************************************************
  */
-void ih264d_fill_pred_info(WORD16 *pi2_mv,WORD32 part_width,WORD32 part_height, WORD32 sub_mb_num,
+HOT void ih264d_fill_pred_info(WORD16 *pi2_mv,WORD32 part_width,WORD32 part_height, WORD32 sub_mb_num,
                            WORD32 pred_dir,pred_info_pkd_t *ps_pred_pkd,WORD8 i1_buf_id,
                            WORD8 i1_ref_idx,UWORD32 *pu4_wt_offset,UWORD8 u1_pic_type)
 {
@@ -452,7 +453,7 @@ WORD32 ih264d_form_mb_part_info_bp(pred_info_pkd_t *ps_pred_pkd,
 /*         DD MM YYYY   Author(s)       Changes (Describe the changes made)  */
 /*         11 05 2005   SWRN            Modified to handle pod               */
 /*****************************************************************************/
-WORD32 ih264d_form_mb_part_info_mp(pred_info_pkd_t *ps_pred_pkd,
+HOT WORD32 ih264d_form_mb_part_info_mp(pred_info_pkd_t *ps_pred_pkd,
                                  dec_struct_t * ps_dec,
                                  UWORD16 u2_mb_x,
                                  UWORD16 u2_mb_y,

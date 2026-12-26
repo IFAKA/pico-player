@@ -133,7 +133,8 @@ static char url[2400],host[128]; static const char *path;
 #include "tracks.h"
 
 /* The bytes not taken yet of what plays. In a video core 0 puts them in and core 1 takes them. */
-static unsigned char vring[VIDEO_RING],*ring; static unsigned ring_size; static volatile unsigned rd,wr;
+/* a video's ring is the head of what picoos lends; its room in our RAM holds decoder code. The decoder gets what follows. */
+static unsigned char *vring,*ring; static unsigned ring_size; static volatile unsigned rd,wr;
 static char list[LIST_CAP];
 static volatile unsigned srd,swr; /* a video's sound bytes (turns.h), taken and put */
 static void idle1(void);
@@ -516,7 +517,7 @@ static int pins(const char *words){
 static int run(const struct core *core,const char *words){
     os=core; os->screen(1);
     for(int i=0;i<256;i++){ty[i]=(i-16)*75+32; tv_r[i]=(i-128)*102; tv_g[i]=(i-128)*-52; tu_g[i]=(i-128)*-25; tu_b[i]=(i-128)*129;}
-    act=A_NONE; list[0]=0; qpage=0; songs=0; ring=vring; ring_size=VIDEO_RING;
+    act=A_NONE; list[0]=0; qpage=0; songs=0;
     if(words[0]==3)return pins(words+1);
     int search=1,cell=0,direct=!strncmp(words,"https://",8);
     unsigned volume_was=mode.volume=2; phones=0;
@@ -534,6 +535,11 @@ static int run(const struct core *core,const char *words){
     }else{
         sound_start(film_mem->speaker,sizeof film_mem->speaker);
         if(sound_state()!=SOUND_NONE){phones=1; sound_volume(mode.volume*10);}
+    }
+    if(!songs){
+        size_t lent=0; vring=os->lend(&lent);
+        if(!vring||lent<VIDEO_RING){trouble("video: not from a program"); return PLAT_EIO;}
+        ring=vring; ring_size=VIDEO_RING;
     }
     if(direct){
         if(!take(words)){trouble("not a YouTube video link"); return PLAT_EINVAL;}

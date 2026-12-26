@@ -128,7 +128,7 @@ const WORD32 ih264_g_six_tap[3] =
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_copy(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_copy(UWORD8 *pu1_src,
                                 UWORD8 *pu1_dst,
                                 WORD32 src_strd,
                                 WORD32 dst_strd,
@@ -239,7 +239,7 @@ void ih264_interleave_copy(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_horz(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_horz(UWORD8 *pu1_src,
                                 UWORD8 *pu1_dst,
                                 WORD32 src_strd,
                                 WORD32 dst_strd,
@@ -294,7 +294,7 @@ HOT void ih264_inter_pred_luma_horz(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_vert(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_vert(UWORD8 *pu1_src,
                                 UWORD8 *pu1_dst,
                                 WORD32 src_strd,
                                 WORD32 dst_strd,
@@ -317,7 +317,7 @@ FI UWORD32 centre2(const UWORD8 *t, WORD32 n)
     WORD32 h = ((WORD32)a >> 16) - 5 * ((WORD32)b >> 16) + 20 * ((WORD32)m >> 16) + 512;
     return SAT8(l >> 10) | (SAT8(h >> 10) << 16);
 }
-HOT static void centre(const UWORD8 *src, UWORD8 *dst, WORD32 src_strd,
+static void centre(const UWORD8 *src, UWORD8 *dst, WORD32 src_strd,
                        WORD32 dst_strd, WORD32 ht, WORD32 wd, UWORD8 *tmp)
 {
     WORD32 r, c, n = 2 * wd;
@@ -388,7 +388,7 @@ HOT static void centre(const UWORD8 *src, UWORD8 *dst, WORD32 src_strd,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_horz_hpel_vert_hpel(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_horz_hpel_vert_hpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -450,7 +450,7 @@ HOT void ih264_inter_pred_luma_horz_hpel_vert_hpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_horz_qpel(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_horz_qpel(UWORD8 *pu1_src,
                                      UWORD8 *pu1_dst,
                                      WORD32 src_strd,
                                      WORD32 dst_strd,
@@ -513,7 +513,7 @@ HOT void ih264_inter_pred_luma_horz_qpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_vert_qpel(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_vert_qpel(UWORD8 *pu1_src,
                                      UWORD8 *pu1_dst,
                                      WORD32 src_strd,
                                      WORD32 dst_strd,
@@ -576,7 +576,7 @@ HOT void ih264_inter_pred_luma_vert_qpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_horz_qpel_vert_qpel(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_horz_qpel_vert_qpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -640,7 +640,7 @@ HOT void ih264_inter_pred_luma_horz_qpel_vert_qpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_horz_qpel_vert_hpel(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_horz_qpel_vert_hpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -742,7 +742,7 @@ HOT void ih264_inter_pred_luma_horz_qpel_vert_hpel(UWORD8 *pu1_src,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_luma_horz_hpel_vert_qpel(UWORD8 *pu1_src,
+void ih264_inter_pred_luma_horz_hpel_vert_qpel(UWORD8 *pu1_src,
                                                UWORD8 *pu1_dst,
                                                WORD32 src_strd,
                                                WORD32 dst_strd,
@@ -866,7 +866,7 @@ void ih264_inter_pred_luma_bilinear(UWORD8 *pu1_src1,
 *
 *******************************************************************************
 */
-HOT void ih264_inter_pred_chroma(UWORD8 *pu1_src,
+void ih264_inter_pred_chroma(UWORD8 *pu1_src,
                              UWORD8 *pu1_dst,
                              WORD32 src_strd,
                              WORD32 dst_strd,

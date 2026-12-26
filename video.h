@@ -94,7 +94,7 @@ static void decode(void){
 static void start_at(unsigned byte,unsigned ms){
     os->core1_stop();
     size_t lent=0; void *more=os->lend(&lent);
-    pool=more; pool_left=lent;
+    pool=(unsigned char *)more+VIDEO_RING; pool_left=lent>VIDEO_RING?lent-VIDEO_RING:0;
     qr=qw=0; srow=0; held.y=0; len=0; fresh=left_out=0; ended=0; broke=0; lag=0; skipped=errs=0;
     jumped=byte!=0; fpos=byte; seen=(unsigned)(ms*1000ull/frame_us);
     open_from(byte);
@@ -300,7 +300,7 @@ static int watch(void){
         if(film&&os->millis()-st.at>=5000u){ /* to the computer: USB, kept by PICOOS_LOG */
             char b[200]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u\r\n",
                 (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr));
-            tell(b); memset(&st,0,sizeof st); st.at=os->millis();
+            tell(b); unsigned asked_at=st.asked_at; memset(&st,0,sizeof st); st.at=os->millis(); st.asked_at=asked_at; /* one may be on its way */
         } /* a cover does not move: only when the clock or the controls change */
         if(dirty){paint_sides(); dirty=0;}
         if(frozen){want_pause=0; pause_play(); frozen=0;}
