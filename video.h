@@ -218,7 +218,7 @@ static void film_tick(int spare){ /* everywhere core 0 waits. spare: ms until th
     else for(int i=0;i<12&&sound_room()>fm.most/2&&film_step();i++)os->sound_poll(); /* little waits: the sound goes first */
 }
 static void nap(void){unsigned from=os->millis(); os->sleep(1); st.slept+=os->millis()-from;}
-static void film_hold(void){ if(film_run){film_run=0; sound_play(0);} }
+static void film_hold(void){ if(film_run){film_run=0; sound_play(0); st.stops++; st.still_at=os->millis();} } /* MEASURING: the sound stops */
 static void pause_play(void){
     unsigned from=os->millis(); film_hold();
     tell("\033]7777;p\007"); osd_open(); status("paused");
@@ -273,13 +273,14 @@ static int watch(void){
             if(!film_run||off>100||off<-100)t0=to; else t0+=(unsigned)(off/16);
             if(!film_run){
                 if((int)(now-t0-ms)>40)t0=now-ms; /* behind the sound, which waits: as fast as they come */
-                else{film_run=1; sound_play(1);}
+                else{film_run=1; sound_play(1); if(st.still_at){st.still_ms+=os->millis()-st.still_at; st.still_at=0;}}
             }
         }
         if(!t0)t0=now+frame_us/1000-ms; /* one picture of slack for the decoder */
         unsigned at=t0+ms; /* keep the video's own timing */
         int behind=(int)(now-at);
         lag=behind>0&&behind<=(film_run?1000:200)?behind:0;
+        if(film_run&&behind>(int)st.late)st.late=(unsigned)behind; /* MEASURING: how far the picture is behind the sound */
         if(clocked){ if(film_run&&behind>250)film_hold(); }
         else if(behind>200)t0+=(unsigned)behind+frame_us/1000;
         for(int left;(left=(int)(at-os->millis()))>0&&(clocked||behind<=200);){pump(); film_tick(left); nap();}
@@ -301,9 +302,9 @@ static int watch(void){
         st.skip+=skip;
         if(frozen||(!skip&&(!cover||dirty))){unsigned from=os->millis(); show(); st.shown++; st.show_ms+=os->millis()-from;}
         if(film&&os->millis()-st.at>=5000u){ /* to the computer: USB, kept by PICOOS_LOG */
-            char b[240]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u free %u recv %u empty %u\r\n",
-                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr),st.slept,st.recv_ms,st.empty_ms);
-            tell(b); unsigned asked_at=st.asked_at; memset(&st,0,sizeof st); st.at=os->millis(); st.asked_at=asked_at; /* one may be on its way */
+            char b[300]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u free %u recv %u empty %u late %u stops %u still %u\r\n",
+                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr),st.slept,st.recv_ms,st.empty_ms,st.late,st.stops,st.still_ms);
+            tell(b); unsigned asked_at=st.asked_at,still_at=st.still_at; memset(&st,0,sizeof st); st.at=os->millis(); st.asked_at=asked_at; st.still_at=still_at; /* one may be on its way */
         } /* a cover does not move: only when the clock or the controls change */
         if(dirty){paint_sides(); dirty=0;}
         if(frozen){want_pause=0; pause_play(); frozen=0;}
