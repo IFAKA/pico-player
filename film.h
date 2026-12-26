@@ -49,7 +49,8 @@ static int film_moov(void){
     if(os->sound_aac(0,0)){ /* MEASURING: sent as it is, only AAC-LC stereo, at 44.1 (1) or 22.05 kHz (2). aac_open() would wipe the ring, which stands in it */
         int lo=os->sound_aac(0,0)==2; film_asc=len>=2?(unsigned)c[0]<<8|c[1]:0;
         {char b[64]; int k=snprintf(b,sizeof b,"\r\nasc len %u:",len); for(unsigned i=0;i<len&&i<8;i++)k+=snprintf(b+k,sizeof b-(unsigned)k," %02x",c[i]); tell(b); tell("\r\n");} /* MEASURING */
-        if(len<2||c[0]!=(lo?0x13:0x12)||(c[1]&0xF8)!=(lo?0x90:0x10))return 0;
+        /* the small file says HE-AAC out loud (2b 92: a core of AAC-LC at 22.05 kHz, stereo); its frames go as that core */
+        if(len<2||(lo?!(c[0]==0x2b&&c[1]==0x92)&&!(c[0]==0x13&&(c[1]&0xF8)==0x90):c[0]!=0x12||(c[1]&0xF8)!=0x10))return 0;
         if(lo)fm.up=2;
         p=find_box(fm.m->box,fm.have,"trex",&len); trex_size=p&&len>=20?be32(p+16):0;
         fm.open=1; return 1;
