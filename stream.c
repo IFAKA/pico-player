@@ -92,6 +92,7 @@ static unsigned header(const char *name){ /* a number from the answer's headers,
     for(const char *p=head;(p=strchr(p,'\n'));) if(!strncasecmp(++p,name,n))return strtoul(p+n,NULL,10);
     return 0;
 }
+static int refused; /* told by stream_poll: a picture may be on its way to the screen now */
 static volatile int redir; /* the server sent us to another address: the callback cannot wait for a name lookup, stream_poll does it */
 static int location(void){ /* copy the Location header into url; 0 if missing or too long */
     for(const char *p=head;(p=strchr(p,'\n'));) if(!strncasecmp(++p,"Location:",9)){
@@ -120,7 +121,7 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
         if(r&&!redir){
             printf("%s: %.*s\n",tn.turn?"sound":"picture",r>0?(int)strcspn(head,"\r"):6,r>0?head:"broken");
             if(tn.turn)tk[1].off=1; /* the picture goes on without it */
-            else if(r<0||head[9]!='3'||!location())end("server said no");
+            else if(r<0||head[9]!='3'||!location())refused=1;
             redir=1;
         }
         heard=get_absolute_time(); altcp_recved(c,p->tot_len); pbuf_free(p); __sev(); return ERR_OK;
@@ -214,6 +215,7 @@ static int turns_poll(void){ /* 1 = all is well */
 }
 void stream_poll(void){
     cyw43_arch_poll(); drain();
+    if(refused)end("server said no");
     if(redir){redir=0; drop(); split(); lookup(); tries=0; start(); return;}
     if(turns_on){ if(turns_poll())return; goto alive; }
     int n=(int)(rd-acked); /* negative: still reading what an earlier connection brought */
