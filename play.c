@@ -38,7 +38,7 @@ static const struct core *os;
 #define LCD_H 240
 #define PICTURES 221184       /* the decoder's pictures; before that, grid.h's */
 #define NAL_MAX 18432         /* the biggest compressed picture seen at 144p is 16350 */
-#define ARENA (56*1024)       /* the decoder's other memory: what the borrowed memory does not hold */
+#define SOUNDS (54*1024+512)    /* a video's sound on the headphones (film.h). The decoder's other memory is all borrowed */
 #define THUMBS (132*1024)     /* grid.h's pictures; while a song plays, the song decoder's memory sits over the grid's */
 #define SPEAKER (48*1024)     /* what waits for the headphones */
 #define SONG_RING 24576u      /* a song's bytes, and the rows of a list */
@@ -48,17 +48,19 @@ static const struct core *os;
 /* The big memory, once. A run is videos, songs or pins and never changes: nothing of another kind is live in it, core 1 runs
  * only for videos, and only songs hand a piece of it (speaker) to picoos, which lets go of it when the app ends. */
 static union {
-    struct { unsigned char pictures[PICTURES],arena[ARENA],nal[NAL_MAX+8]; } v; /* video: the decoder's */
+    /* video. nal stands between: a damaged picture that runs past `pictures` does not reach the sound */
+    struct { unsigned char pictures[PICTURES],nal[NAL_MAX+8],sound[SOUNDS] __attribute__((aligned(8))); } v;
     struct { unsigned char thumbs[THUMBS],speaker[SPEAKER],ring[SONG_RING],box[8192]; char all[ALL_CAP],queue[LIST_CAP];
         char long_request[4096],resume[64],queued_row[200],all_query[100],album_ref[48]; } m; /* songs */
 } mem __attribute__((aligned(128)));
 _Static_assert(sizeof mem==sizeof mem.v,"songs need more than videos leave");
 #define pictures mem.v.pictures
-#define spare mem.v.arena
 #define nal mem.v.nal
 #define queue mem.m.queue
 static uint32_t stack1[2048];
 static int songs; /* this run: music on the headphones */
+/* repeat (0 off, 1 this song, 2 the list), shuffle, volume in tens (videos have the same) */
+static struct {unsigned char repeat,shuffle,volume; unsigned seed;} mode={0,0,2,0};
 
 /* ---- the screen ---- */
 #include "ui.h"
@@ -133,6 +135,8 @@ static char url[2400],host[128]; static const char *path;
 /* The bytes not taken yet of what plays. In a video core 0 puts them in and core 1 takes them. */
 static unsigned char vring[VIDEO_RING],*ring; static unsigned ring_size; static volatile unsigned rd,wr;
 static char list[LIST_CAP];
+static volatile unsigned srd,swr; /* a video's sound bytes (turns.h), taken and put */
+static void idle1(void);
 static int qpage;
 /* a song's questions are longer than a video's, and only its side of `mem` has the room */
 static char video_request[3072];
@@ -218,6 +222,8 @@ static unsigned picture(const char *from,const char *at){
 
 /* ---- the bytes of a video or a song ---- */
 static unsigned got,total,heard_at,retry_at; static int linked,tries,dead; static volatile int over;
+#include "turns.h"
+static int two; /* this video is fetched as picture and sound in turns */
 static int connect_media(void){ /* ask for everything from byte `got` on; 1 = its bytes are coming */
     for(int hop=0;hop<5;hop++){
         if(!dial(host))return 0;
@@ -241,7 +247,43 @@ static int connect_media(void){ /* ask for everything from byte `got` on; 1 = it
     }
     shut(); return 0;
 }
+static void relink(unsigned at){shut(); linked=0; retry_at=at;}
+static void pump_two(void){ /* the same for turns.h: one connection, kept, a piece of each file in turn */
+    if(turns_over(0)&&!over){over=1; wake();}
+    if(dead){wake(); return;}
+    unsigned now=os->millis();
+    if(!linked){
+        if(!turns_want(0)&&!turns_want(1))return;
+        if((int)(now-retry_at)<0||os->wifi_state()!=PLAT_WIFI_UP){ os->key_ready(0); return; }
+        if(++tries>8){dead=1; return;}
+        turns_again(); heard_at=now;
+        if(!dial(host))retry_at=os->millis()+1000u*(unsigned)tries; else linked=1;
+        return;
+    }
+    if(!tn.asked){
+        static char tail[256]; int t=turns_next(tail,sizeof tail,host); heard_at=now;
+        if(t<0)return; /* the rings are full: silence is ours */
+        const char *at=t?tk[1].path:path;
+        if(os->link_send("GET ",4)!=PLAT_OK||os->link_send(at,strlen(at))!=PLAT_OK||os->link_send(tail,strlen(tail))!=PLAT_OK){relink(now); return;}
+    }
+    for(int i=0;i<4&&tn.asked;i++){
+        long k=os->link_recv(chunk,sizeof chunk,0);
+        if(k<0||(!k&&now-heard_at>8000u)){relink(now); return;}
+        if(!k)return;
+        int r=turns_feed(chunk,(unsigned)k);
+        if(r){
+            if(r>0&&tn.turn==1)tk[1].off=1; /* refused: the picture goes on alone */
+            else if(r>0&&head[9]=='3'){ /* the picture's file moved */
+                hend=tn.hlen; const char *to=header("Location:"); size_t len=to?strcspn(to,"\r\n"):0;
+                if(len>8&&len<sizeof url){memcpy(url,to,len); url[len]=0; if(!split())dead=1;}
+            }
+            relink(now); return;
+        }
+        heard_at=now; tries=0; wake();
+    }
+}
 static void pump(void){ /* never waits, but for a connection that has to be made again */
+    if(two){pump_two(); return;}
     if(over||dead){wake(); return;}
     unsigned now=os->millis(),room=ring_size-(wr-rd);
     if(!linked){
@@ -268,7 +310,7 @@ static int get(void *p,unsigned n){
         unsigned have=wr-rd;
         if(!have){
             if(over&&wr==rd)return 0;
-            if(!songs){doze(); continue;}
+            if(!songs){idle1(); continue;}
             if(dead)return 0;
             tick(); if(wr==rd&&!act)os->sleep(2); continue;
         }
@@ -286,6 +328,9 @@ static void *box_alloc(size_t n){return songs?n<=sizeof mem.m.box?mem.m.box:NULL
 #define free(p) ((void)(p))
 #include "demux.h"
 #include "song.h"
+#include "film.h"
+_Static_assert(sizeof(struct film)<=SOUNDS,"the sound does not fit its memory");
+#define film_mem ((struct film *)mem.v.sound)
 #undef malloc
 #undef free
 #define SONG_AT ((offsetof(thumb_t,small)+7)&~7u)
@@ -313,11 +358,12 @@ static void put_text(uint16_t *o,int sy,int x0,int w,int x,int y,const char *t,i
         for(int k=0;k<5;k++)if(g[k]>>r&1)put_rect(o,sy,x0,w,x+k,sy,1,1,fg);
     }
 }
-static int resolve(int itag){ /* the address of its picture or sound, split into host and path */
+static int resolve_ask(int itag){ /* ask /player for the address of this format */
     ytp_itag=itag; ytp_reset();
     int n=ytp_request(request,REQUEST_MAX,ask);
-    return ask_json(yth_host,n,ytp_feed)&&split();
+    return ask_json(yth_host,n,ytp_feed);
 }
+static int resolve(int itag){return resolve_ask(itag)&&split();} /* split into host and path */
 
 static int search_page(void);
 #include "video.h"
@@ -468,15 +514,21 @@ static int run(const struct core *core,const char *words){
     act=A_NONE; list[0]=0; qpage=0; songs=0; ring=vring; ring_size=VIDEO_RING;
     if(words[0]==3)return pins(words+1);
     int search=1,cell=0,direct=!strncmp(words,"https://",8);
-    unsigned volume_was=0;
+    unsigned volume_was=mode.volume=2; phones=0;
+    if(words[0]!=3){ /* headphones saved? then songs and videos are heard there */
+        char saved[2]={0};
+        if(os->load("/.music",saved,1)==1&&saved[0]>='0'&&saved[0]<='0'+10)mode.volume=(unsigned char)(saved[0]-'0');
+        volume_was=mode.volume;
+    }
     if(words[0]==2){ /* music: on the headphones if some are saved, else it plays like a video, its sound on the computer */
         sound_start(mem.m.speaker,SPEAKER);
         if(sound_state()!=SOUND_NONE){
             songs=1; ring=mem.m.ring; ring_size=SONG_RING; queue[0]=0;
-            char saved[2]={0};
-            if(os->load("/.music",saved,1)==1&&saved[0]>='0'&&saved[0]<='0'+10)mode.volume=(unsigned char)(saved[0]-'0');
-            volume_was=mode.volume; sound_volume(mode.volume*10);
+            sound_volume(mode.volume*10);
         }
+    }else{
+        sound_start(film_mem->speaker,sizeof film_mem->speaker);
+        if(sound_state()!=SOUND_NONE){phones=1; sound_volume(mode.volume*10);}
     }
     if(direct){
         if(!take(words)){trouble("not a YouTube video link"); return PLAT_EINVAL;}
@@ -512,10 +564,9 @@ static int run(const struct core *core,const char *words){
         if(how==A_ABOUT){ music_into(about=='a'?7:14,vid,11,about=='a'?title:by); search=1; }
     }
 out:
-    if(songs){
-        sound_play(0); sound_drop(); shut();
-        if(mode.volume!=volume_was){char d=(char)('0'+mode.volume); os->save("/.music",&d,1);}
-    }else{os->core1_stop(); shut(); os->speed(0);}
+    if(songs){sound_play(0); sound_drop(); shut();}
+    else{os->core1_stop(); shut(); os->speed(0); if(phones){sound_play(0); sound_drop();}}
+    if(mode.volume!=volume_was){char d=(char)('0'+mode.volume); os->save("/.music",&d,1);}
     load_end();
     return PLAT_OK;
 }

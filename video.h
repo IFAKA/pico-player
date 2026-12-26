@@ -1,12 +1,16 @@
 /* A video: core 0 fetches it, turns pictures into colour pixels and feeds the screen; core 1 decodes H.264. It borrows the
- * memory of picoos's words, scripts, find and ssh for the decoder. Its sound is played by a computer on the USB cable. Part
- * of play.c. */
+ * memory of picoos's words, scripts, find and ssh for the decoder. Its sound goes to the headphones `bt sound` saved
+ * (film.h, turns.h), else a computer on the USB cable plays it. Part of play.c. */
 /* Decoded pictures wait here for the screen, in the order shown, inside the decoder's own picture buffers (no copies). */
 typedef struct{const uint8_t *y,*uv; int ys,uvs,w,h; unsigned due;} pic_t;
 static pic_t q[4]; static volatile unsigned qr,qw; /* core 0 reads, core 1 writes */
 static volatile int srow; /* rows of q[qr] the screen has taken */
+/* A video's sound on the headphones (film.h). The sound is the clock: a picture is due when its moment is heard. */
+static int phones; /* headphones are saved */
+static volatile int film; static int film_run; /* its sound is made here; both play, else both wait for a picture and some sound */
+static void idle1(void){ if(!film||!film_work())doze(); } /* core 1 with nothing to do: it helps with the sound */
 static void push(const pic_t *p){
-    while(qw-qr==4)doze();
+    while(qw-qr==4)idle1();
     q[qw&3]=*p; barrier(); qw++; wake();
 }
 /* The decoder is about to write macroblock row `row` of the picture at `base`. If that memory still has a picture to
@@ -14,7 +18,7 @@ static void push(const pic_t *p){
 void app_row(const UWORD8 *base,int row){
     for(unsigned i=qr;i!=qw;){
         if((unsigned)(q[i&3].y-base)>=16||(i==qr&&srow>=(row+1)*16)){i++; continue;}
-        doze(); if((int)(qr-i)>0)i=qr;
+        idle1(); if((int)(qr-i)>0)i=qr;
     }
 }
 static unsigned seen; /* pictures so far, in the order shown */ static volatile int lag; /* ms the last picture was shown after its time */
@@ -26,17 +30,17 @@ int app_frame(const UWORD8 *y,const UWORD8 *uv,int ys,int uvs,int w,int h){
 }
 static void show_held(void){if(held.y){held.due=seen++; push(&held); held.y=0;}}
 
-/* The decoder's memory: the borrowed piece of picoos first, then our own. It is all given back at once, with core 1. */
-static struct {unsigned char *p; size_t left;} pool[2];
+/* The decoder's memory: its pictures are ours, the rest is the borrowed piece of picoos, given back at once with core 1. */
+static unsigned char *pool; static size_t pool_left;
 static volatile int broke; /* core 1: 1 out of memory, 2 no decoder */
 static void stop_here(int why){broke=why; wake(); for(;;)doze();}
 static void *al(void *c,WORD32 a,WORD32 n){
     (void)c;
     if(a==256&&n<=PICTURES)return pictures; /* the decoder's pictures, whatever their number (2 for 1 reference frame, up to 4) */
     size_t need=((size_t)n+15)&~(size_t)15;
-    for(int i=0;i<2;i++)if(pool[i].left>=need){ void *p=pool[i].p; pool[i].p+=need; pool[i].left-=need; return p; }
+    if(pool_left>=need){ void *p=pool; pool+=need; pool_left-=need; return p; }
 #ifdef HOSTLOG
-    fprintf(stderr,"al %d align %d, left %zu %zu\n",(int)n,(int)a,pool[0].left,pool[1].left);
+    fprintf(stderr,"al %d align %d, left %zu\n",(int)n,(int)a,pool_left);
 #endif
     stop_here(1); return NULL;
 }
@@ -84,16 +88,18 @@ static void decode(void){
     demux();
     emit(); show_held();
     barrier(); ended=1; wake();
-    for(;;)doze();
+    for(;;)idle1();
 }
 /* core 1 from byte `byte` of the file; `ms` is the moment that byte holds */
 static void start_at(unsigned byte,unsigned ms){
     os->core1_stop();
     size_t lent=0; void *more=os->lend(&lent);
-    pool[0].p=more; pool[0].left=lent; pool[1].p=spare; pool[1].left=sizeof spare;
+    pool=more; pool_left=lent;
     qr=qw=0; srow=0; held.y=0; len=0; fresh=left_out=0; ended=0; broke=0; lag=0; skipped=errs=0;
     jumped=byte!=0; fpos=byte; seen=(unsigned)(ms*1000ull/frame_us);
     open_from(byte);
+    if(two){turns_again(); tk[0].got=byte;}
+    if(film){film_run=0; sound_play(0); sound_drop(); film_seek(ms);}
     pump(); /* the first handshake before core 1 runs: nothing else needs the processor then */
     os->core1_start(decode,stack1,sizeof stack1);
 }
@@ -121,6 +127,7 @@ static void __attribute__((noinline)) overlay(uint16_t *o,int sy,int x0,int w){
 static void show(void){
     os->window(px0,py0,dw,dh);
     for(int y=0,b=0;y<dh;y+=2,b^=1){
+        if(film&&y%32==0)os->sound_poll(); /* the radio is asked every few ms */
         uint16_t *o=line[b];
         for(int k=0;k<2;k++){
             int sy=(y+k)*fh/dh; const uint8_t *py=fy+sy*fys,*puv=fuv+(sy>>1)*fuvs;
@@ -170,7 +177,7 @@ static void seek(int by){
 }
 static int sound; /* what the computer said about its sound: 1 asked, 2 it is loading, 3 start */
 static char sound_link[64];
-static void sound_say(const char *how){ char b[96]; snprintf(b,sizeof b,"\033]7777;%s;%s\007",how,sound_link); tell(b); }
+static void sound_say(const char *how){ if(film)return; char b[96]; snprintf(b,sizeof b,"\033]7777;%s;%s\007",how,sound_link); tell(b); }
 static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down and up (j k) 60 s; q stops */
     int c=key(),by_=0;
     if(!c)return;
@@ -188,16 +195,32 @@ static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down an
     else if(c=='/')act=A_SEARCH;
     else if(c=='n'&&next_link[0])act=A_NEXT;
     else if(c=='p'&&is_music)act=A_PREV;
+    else if((c=='-'||c=='=')&&film){
+        int vol=mode.volume+(c=='-'?-1:1); mode.volume=(unsigned char)(vol<0?0:vol>10?10:vol); sound_volume(mode.volume*10);
+        static char said[16]; snprintf(said,sizeof said,"volume %d",mode.volume*10); status(said); osd_open(); }
     else if(c=='-'||c=='='){ char b[20]; snprintf(b,sizeof b,"\033]7777;v;%c\007",c=='-'?'-':'+'); tell(b); }
     else if(c==' ')want_pause=1; /* paused once a picture is held, so it can be drawn again */
     else if(c=='h')by_=-10000; else if(c=='l')by_=10000; else if(c=='j')by_=-60000; else if(c=='k')by_=60000;
     if(by_)seek(by_);
 }
+static void film_lose(const char *why){ /* the picture goes on alone; a computer on the cable may play the sound */
+    film=film_run=0; tk[1].off=1; sound_play(0); status(why); sound_say("snd"); if(started)osd_open();
+}
+static void film_tick(int spare){ /* everywhere core 0 waits. spare: ms until the next picture is due */
+    if(!film)return;
+    os->sound_poll();
+    if(fm.broken){film_lose("no sound: cannot decode it"); return;}
+    if(tk[1].off){film_lose("no sound: YouTube refused"); return;}
+    if(sound_state()!=SOUND_READY){film_lose("no sound: headphones gone"); return;}
+    if(spare>10)film_step();
+    else for(int i=0;i<12&&sound_room()>fm.most/2&&film_step();i++)os->sound_poll(); /* little waits: the sound goes first */
+}
+static void film_hold(void){ if(film_run){film_run=0; sound_play(0);} }
 static void pause_play(void){
-    unsigned from=os->millis();
+    unsigned from=os->millis(); film_hold();
     tell("\033]7777;p\007"); osd_open(); status("paused");
     while(!act){
-        pump(); os->sleep(5);
+        pump(); film_tick(1000); os->sleep(5);
         int c=key();
         if(c==' ')break;
         if(c==FROM_COMPUTER+99)sound_say("alt");
@@ -221,24 +244,43 @@ static int watch(void){
     unsigned begun_at=os->millis();
     while(!act){
         unsigned waited=os->millis();
-        while(qr==qw&&!act){
-            if(ended&&qr==qw)return A_ENDED;
+        while((qr==qw||(film&&!film_run&&!film_ready()))&&!act){
+            if(ended&&qr==qw){
+                unsigned end=os->millis(); /* let the headphones run out */
+                while(film&&film_run&&sound_room()<fm.most&&os->millis()-end<2000u){pump(); film_tick(1000); os->sleep(5);}
+                return A_ENDED;
+            }
             if(broke){load_end(); trouble(broke==1?"video: not enough memory":"video: no decoder"); return A_FAILED;}
             if(dead){load_end(); trouble("connection lost"); return A_FAILED;}
             if(!started&&os->millis()-begun_at>30000u){load_end(); trouble("no picture came"); return A_FAILED;}
-            pump(); keys(); os->sleep(1);
+            pump(); film_tick(1000); keys(); os->sleep(1);
+            if(os->millis()-waited>250&&qr==qw)film_hold(); /* no picture: the sound waits for it */
+            if(film&&!film_run&&qr!=qw&&os->millis()-waited>8000u)film_lose("no sound came");
             if(started&&!stalled&&os->millis()-waited>700){osd_open(); status("buffering..."); stalled=1; waited=os->millis();}
         }
         if(act)break;
-        if(!started){ started=1; load_end(); wait_sound(); continue; } /* a key may have jumped meanwhile: look again */
+        if(!started){ started=1; load_end(); if(!film)wait_sound(); continue; } /* a key may have jumped meanwhile: look again */
         barrier(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
         unsigned now=os->millis(),ms=(unsigned)(fdue*(uint64_t)frame_us/1000);
+        if(film_run&&film_dry()){film_hold(); continue;} /* no sound: the picture waits for it */
+        if(film){
+            unsigned to=now+200-film_ms(); int off=(int)(to-t0); /* headphones play about 200 ms late */
+            if(!film_run||off>100||off<-100)t0=to; else t0+=(unsigned)(off/16);
+            if(!film_run){
+                if((int)(now-t0-ms)>40)t0=now-ms; /* behind the sound, which waits: as fast as they come */
+                else{film_run=1; sound_play(1);}
+            }
+        }
         if(!t0)t0=now+frame_us/1000-ms; /* one picture of slack for the decoder */
         unsigned at=t0+ms; /* keep the video's own timing */
         int behind=(int)(now-at);
-        lag=behind>0&&behind<=200?behind:0;
-        if(behind>200)t0+=(unsigned)behind+frame_us/1000;
-        else while((int)(at-os->millis())>0){pump(); os->sleep(1);}
+        lag=behind>0&&behind<=(film_run?1000:200)?behind:0;
+        if(film){ if(film_run&&behind>250)film_hold(); }
+        else if(behind>200)t0+=(unsigned)behind+frame_us/1000;
+        for(int left;(left=(int)(at-os->millis()))>0&&(film||behind<=200);){pump(); film_tick(left); os->sleep(1);}
+        film_tick(0);
+        /* late, or little sound waits: this picture is not drawn, but one of four always is */
+        static unsigned in_a_row; int skip=film_run&&(behind>2*(int)(frame_us/1000)||film_low())&&++in_a_row%4;
         if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
             pfw=fw; pfh=fh;
             cover=is_music&&fw==fh;
@@ -251,14 +293,14 @@ static int watch(void){
             osd_on=0; hinted=0;
         }
         clock_line(); frozen=want_pause; /* about to pause: the decoder must leave this picture alone */
-        if(!cover||dirty)show(); /* a cover does not move: only when the clock or the controls change */
+        if(frozen||(!skip&&(!cover||dirty)))show(); /* a cover does not move: only when the clock or the controls change */
         if(dirty){paint_sides(); dirty=0;}
         if(frozen){want_pause=0; pause_play(); frozen=0;}
         static unsigned told; /* twice a second, unseen: which moment is on the screen, for the computer's sound */
-        if(os->millis()-told>500){told=os->millis(); char b[24]; snprintf(b,sizeof b,"\033]7777;t;%u\007",ms); tell(b);}
+        if(!film&&os->millis()-told>500){told=os->millis(); char b[24]; snprintf(b,sizeof b,"\033]7777;t;%u\007",ms); tell(b);}
         srow=0; barrier(); qr++; wake();
         if(stalled){stalled=0; status(""); osd_open();}
-        pump(); keys();
+        pump(); film_tick(0); keys();
     }
     return act;
 }
@@ -269,18 +311,50 @@ static void video_words(void){ /* this video's words and the next one's link, fr
     char length[12];
     track_find(list,vid,title,sizeof title,by,sizeof by,length,sizeof length,next_link,sizeof next_link);
 }
+/* /player once for both addresses. url: the picture's; `two` if the sound's is on the same server. 0 = no picture */
+static int resolve_both(void){
+    ytp_itag2=140; ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
+    if(!both){ if(act||ytp_kept!=160)return 0; strcpy(url,ytp_keep); return split(); }
+    char *picture_at=ytp_kept==160?ytp_keep:url,*sound_at=ytp_kept==160?url:ytp_keep;
+    const char *a=strchr(picture_at+8,'/'),*b=strchr(sound_at+8,'/');
+    if(a&&b&&a-picture_at==b-sound_at&&!memcmp(picture_at,sound_at,(size_t)(a-picture_at))&&strlen(b)<sizeof film_mem->path){
+        strcpy(film_mem->path,b); two=1;
+        memset(tk,0,sizeof tk);
+        tk[0]=(struct track){.ring=vring,.size=VIDEO_RING,.rd=&rd,.wr=&wr};
+        tk[1]=(struct track){.path=film_mem->path,.ring=film_mem->ring,.size=sizeof film_mem->ring,.rd=&srd,.wr=&swr};
+    }
+    if(picture_at!=url)strcpy(url,picture_at);
+    return split();
+}
+static void call_headphones(void){ /* before the video comes in: the call gets through while Wi-Fi is quiet. 15 s at most */
+    static int unanswered; /* they are switched off: the next videos do not wait for them */
+    if(sound_state()==SOUND_GONE)sound_start(film_mem->speaker,sizeof film_mem->speaker);
+    if(unanswered)return;
+    unsigned from=os->millis();
+    if(sound_state()==SOUND_LOOKING)status("calling headphones...");
+    while(sound_state()==SOUND_LOOKING&&!stopped()&&os->millis()-from<15000u){os->sound_poll(); os->sleep(5);}
+    unanswered=!act&&sound_state()!=SOUND_READY;
+}
 static int watch_one(int cell){
     act=A_NONE; video_words(); loading_stops=1; started=0;
     load_start(title,cell); load_step(LCD_W/8);
     snprintf(sound_link,sizeof sound_link,"https://%s.youtube.com/watch?v=%.11s",is_music?"music":"www",vid);
-    sound_say("snd");
+    two=0; film=film_run=0;
+    if(phones)call_headphones();
+    if(act)return act;
+    int ears=phones&&sound_state()==SOUND_READY;
+    if(!ears)sound_say("snd");
     if(!online())return act?act:(trouble("no Wi-Fi"),A_FAILED);
     load_step(LCD_W*3/8); status("asking YouTube...");
-    if(!resolve(160))return act?act:(trouble("YouTube said no"),A_FAILED);
+    if(ears?!resolve_both():!resolve(160))return act?act:(trouble("YouTube said no"),A_FAILED);
+    if(two){sound_drop(); film_begin(film_mem); film=1;}
+    else if(ears){status("no sound for headphones"); sound_say("snd");}
     load_step(LCD_W*3/4); status("loading video...");
     os->speed(1);
     int how=watch();
     os->core1_stop(); shut(); linked=0; os->speed(0);
+    if(phones){film=film_run=0; sound_play(0); sound_drop();}
+    two=0;
     return how;
 }
 static int video_step(int how){ /* 1 = vid is the next or previous one */

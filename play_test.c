@@ -23,7 +23,7 @@ static void clock_to(unsigned t){
         fwrite(fifo,4,n,stdout); memmove(fifo,fifo+2*n,(waiting_n-n)*4); waiting_n-=n; played+=n;
     }
 }
-static void s_start(void *m,int size){ if(size<32768){fprintf(stderr,"speaker too small\n"); exit(1);} memset(m,0,(size_t)size); state=no_phones?SOUND_NONE:SOUND_READY; }
+static void s_start(void *m,int size){ if(size<8192){fprintf(stderr,"speaker too small\n"); exit(1);} memset(m,0,(size_t)size); state=no_phones?SOUND_NONE:SOUND_READY; }
 static int s_state(void){return state;}
 static const char *s_name(void){return "Test";}
 static void s_play(int on){playing=on;}
@@ -86,7 +86,7 @@ static int c_core1_start(void (*fn)(void),uint32_t *stack,size_t n){(void)stack;
 static void *c_lend(size_t *n){static _Alignas(16) unsigned char mem[128*1024]; *n=sizeof mem; return mem;} /* more than the Pico lends: pointers are twice as wide here */
 static void c_speed(int fast){fprintf(stderr,"speed %d\n",fast);}
 static void c_write(const char *s,size_t n){ if(n>7&&!memcmp(s,"\033]7777;",7)&&memcmp(s+7,"t;",2))fprintf(stderr,"mac %.*s\n",(int)n-8,s+7); }
-static unsigned char *song,*jpg; static size_t song_len,jpg_len;
+static unsigned char *song,*jpg,*sounds; static size_t song_len,jpg_len,sounds_len; /* sounds: a video's sound, MEDIA.m4a beside it */
 static char req[8192]; static size_t req_len; static char reply[1<<16]; static const unsigned char *body; static size_t reply_len,body_len,at; static int open_,answered;
 static int c_open(const char *host,int port,int secure,const struct root *roots,int n){
     (void)port; if(!secure||!roots||n<1){fprintf(stderr,"unchecked connection\n"); exit(1);}
@@ -122,9 +122,13 @@ static void answer(void){
     }else if(!strncmp(line,"GET /vi/",8)){
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",jpg_len); body=jpg; body_len=jpg_len;
     }else if((!strncmp(line,"GET /a.mp4",10)||!strncmp(line,"GET /a.m4a",10))){
-        const char *r=strstr(req,"Range: bytes="); size_t from=r?strtoul(r+13,NULL,10):0; if(from>song_len)from=song_len;
-        fprintf(stderr,"from byte %zu\n",from);
-        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 206 Partial\r\nContent-Length: %zu\r\n\r\n",song_len-from); body=song+from; body_len=song_len-from;
+        const char *r=strstr(req,"Range: bytes="); size_t from=r?strtoul(r+13,NULL,10):0,to=0;
+        const unsigned char *file=sounds&&!strncmp(line,"GET /a.m4a",10)?sounds:song; size_t all=file==song?song_len:sounds_len;
+        if(r){const char *d=strchr(r+13,'-'); if(d&&d[1]>='0'&&d[1]<='9')to=strtoul(d+1,NULL,10); else to=all?all-1:0;}
+        if(from>all)from=all;
+        if(to<from||to>=all)to=all?all-1:0;
+        fprintf(stderr,"from byte %zu %s\n",from,file==song?"picture":"sound");
+        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 206 Partial\r\nContent-Length: %zu\r\nContent-Range: bytes %zu-%zu/%zu\r\n\r\n",to+1-from,from,to,all); body=file+from; body_len=to+1-from;
     }else reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n");
 }
 static int c_send(const void *p,size_t n){
@@ -155,7 +159,8 @@ static unsigned char *slurp(const char *path,size_t *n){
 extern const struct guest app_head;
 int main(int argc,char **argv){
     if(argc<6)return 2;
-    song=slurp(argv[1],&song_len); jpg=slurp(argv[2],&jpg_len); outdir=argv[3]; script=argv[5];
+    song=slurp(argv[1],&song_len);
+    {char beside[600]; snprintf(beside,sizeof beside,"%s.m4a",argv[1]); FILE *f=fopen(beside,"rb"); if(f){fclose(f); sounds=slurp(beside,&sounds_len);}} jpg=slurp(argv[2],&jpg_len); outdir=argv[3]; script=argv[5];
     if(strstr(argv[1],".m4a"))step=4;
     if(!strncmp(script,"none ",5)){no_phones=1; script+=5;}
     struct core core={.calls=CORE_CALLS,.write=c_write,.read_key=c_read_key,.key_ready=c_key_ready,.millis=c_millis,.sleep=c_sleep,.wifi_state=c_wifi,

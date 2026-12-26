@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Videos and pins of `play` on the Mac:  python3 video_test.py [-DOS=PATH_TO_PICOOS]     needs cc and ffmpeg"""
-import re, subprocess, sys
+import array, re, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -24,11 +24,48 @@ sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=120x90:dura
 sh("sh", "-c", "magick -size 236x354 plasma:fractal ppm:- | cjpeg -progressive -quality 80 > '%s'" % (OUT / "pin.jpg"))
 
 def app(keys, words="cats", video=OUT / "one.mp4", picture=OUT / "cover.jpg"):
+    if video == OUT / "one.mp4": keys = keys if keys.startswith("none ") else "none " + keys  # no headphones: sound on the computer
     r = sh(OUT / "play_test", video, picture, OUT, words, keys)
     return r.stderr.decode()
 
 def frames(log):
     return [int(n) for n in re.findall(r"^frames (\d+)", log, re.M)]
+
+sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20", "-ac", 2, "-c:a", "aac",
+   "-b:a", "128k", "-frag_duration", "10000000", "-movflags", "+empty_moov+default_base_moof+global_sidx", "-f", "mp4", str(OUT / "one.mp4") + ".m4a")
+
+sh("cc", "-O2", "-w", "-o", OUT / "aacdec", HERE / "aac_tool.c", "-lm")
+REF = array.array("h", sh(OUT / "aacdec", str(OUT / "one.mp4") + ".m4a").stdout)
+
+def heard(keys, words="cats"):
+    r = sh(OUT / "play_test", OUT / "one.mp4", OUT / "cover.jpg", OUT, words, keys)
+    pcm = array.array("h", r.stdout)
+    return r.stderr.decode(), len(pcm) // 2, pcm
+
+def test_a_video_is_heard_on_the_headphones_to_its_end():
+    log, samples, pcm = heard("2000:enter 8000:shot 30000:count 100:q")
+    assert 19 * 44100 < samples <= 21 * 44100 and max(pcm) > 2000, (samples, log)
+    assert pcm == REF[:len(pcm)], "not the decoder's own output: %d" % next(i for i, (a, b) in enumerate(zip(pcm, REF)) if a != b)
+    assert "mac snd" not in log and 500 < frames(log)[0] <= 600 and "end 0" in log, log
+
+def test_video_sound_pause_jump_and_volume():
+    log, samples, pcm = heard("2000:enter 3000:sp 1000:count 3000:count 100:sp 2000:= 2000:l 3000:count 100:q")
+    a, b, c = frames(log)[:3]
+    assert a == b and c > b + 60 and "volume 30" in log and "from byte" in log and "mac snd" not in log, (a, b, c, log)
+    assert samples > 8 * 44100 and max(pcm) > 2000, samples
+
+def test_headphones_that_go_away_leave_the_picture_playing():
+    log, samples, _ = heard("2000:enter 4000:gone 4000:count 30000:count 100:q")
+    a, b = frames(log)[:2]
+    assert 44100 < samples < 8 * 44100 and "mac snd" in log and b >= a > 150 and b > 500, (samples, a, b, log[-1500:])
+
+def test_a_sound_file_that_is_none_leaves_the_picture_playing():
+    bad = OUT / "nosound.mp4"
+    bad.write_bytes((OUT / "one.mp4").read_bytes())
+    Path(str(bad) + ".m4a").write_bytes(b"\0\0\0\4junk" * 100)
+    r = sh(OUT / "play_test", bad, OUT / "cover.jpg", OUT, "cats", "2000:enter 30000:count 100:q")
+    log = r.stderr.decode()
+    assert "mac snd" in log and frames(log)[0] > 500 and not r.stdout, log[-1500:]
 
 def test_search_grid_and_quit():
     log = app("3000:shot 100:q")

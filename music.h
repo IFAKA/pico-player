@@ -18,8 +18,6 @@ static int song_screen; /* the cover is up: words go under it */
 #define album_ref mem.m.album_ref
 static int queued_now,paused,shown,all_in,dirty;
 static unsigned shown_sec;
-/* repeat (0 off, 1 this song, 2 the list), shuffle, volume in tens */
-static struct {unsigned char repeat,shuffle,volume; unsigned seed;} mode={0,0,2,0};
 #define SEED (mode.shuffle?mode.seed|1:0)
 
 /* ---- the song screen ---- */

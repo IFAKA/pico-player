@@ -11,8 +11,12 @@ and headphones stay connected. No video is saved to flash.
 sound alone and decodes it on the Pico, with the song's picture, title and time on screen; `-`/`=` set the volume.
 If they are off, it says so: switch them on and press space. No list while a song plays; `b` goes to it.
 
-**A video's sound is played by the computer** (so is a song's, with no headphones paired): the Mac on the USB cable plays
-it and can send your keys (`kbd.py` in picoos).
+**A video's sound plays on the headphones too:** picture and sound are two files, fetched in turns over one connection;
+the sound is the clock, and a picture is left out when the sound would run short. `-`/`=` set the volume. If the
+headphones are off or go away, the picture plays on and says so.
+
+**With no headphones paired the sound is played by the computer:** the Mac on the USB cable plays it and can send your
+keys (`kbd.py` in picoos).
 
 Hobby project, not connected to or approved by YouTube or Google. Playing videos this way may break YouTube's
 Terms of Service; use it at your own risk.
@@ -39,6 +43,7 @@ picoos keeps the program at flash 0x10310000 (`src/layout.h` there) and runs it 
 | Path | What |
 |---|---|
 | `play.c` | the app: screen, keys, network, search box and grid, the memory of all three |
+| `turns.h`, `film.h` | a video's sound on the headphones: the two files over one connection, and the sound's decoding |
 | `video.h` | a video: fetch, H.264 on core 1, screen, timing, seek |
 | `music.h` | songs on the headphones: queue, radio, album, artist, repeat, shuffle |
 | `pins.h`, `pjpeg.h` | Pinterest viewer; progressive JPEG reader (`pjpeg_test.c` runs it on the Mac) |
