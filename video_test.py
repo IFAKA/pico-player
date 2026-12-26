@@ -54,6 +54,25 @@ def test_video_sound_pause_jump_and_volume():
     assert a == b and c > b + 60 and "volume 30" in log and "from byte" in log and "mac snd" not in log, (a, b, c, log)
     assert samples > 8 * 44100 and max(pcm) > 2000, samples
 
+def test_he_aac_sound_is_doubled_to_the_headphones():
+    """itag 139: HE-AAC, whose 22.05 kHz core alone is decoded and doubled. afconvert is macOS's encoder"""
+    wav, raw, he = OUT / "tone.wav", OUT / "he.m4a", Path(str(OUT / "one.mp4") + ".he.m4a")
+    sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20", "-ac", 2, wav)
+    sh("afconvert", "-f", "m4af", "-d", "aach", "-b", 48000, wav, raw)
+    sh("ffmpeg", "-y", "-v", "error", "-i", raw, "-c", "copy", "-frag_duration", "10000000", "-movflags",
+       "+empty_moov+default_base_moof+global_sidx", "-f", "mp4", he)
+    try:
+        log, samples, pcm = heard("2000:enter 8000:shot 30000:count 100:q")
+        assert "no sound" not in log and "mac snd" not in log and 19 * 44100 < samples <= 21 * 44100 and max(pcm) > 2000, (samples, log[-1500:])
+        left = pcm[2 * 44100:2 * 44100 * 11:2]
+        rises = sum(a < 0 <= b for a, b in zip(left, left[1:]))
+        step = max(abs(a - b) for a, b in zip(left, left[1:]))
+        assert 4350 < rises < 4450 and step < 600, ("10 s of 440 Hz", rises, step)
+        log, samples, pcm = heard("2000:enter 3000:l 3000:count 100:q")
+        assert "from byte" in log and samples > 3 * 44100 and "no sound" not in log, (samples, log[-1500:])
+    finally:
+        he.unlink()
+
 def test_headphones_that_go_away_leave_the_picture_playing():
     log, samples, _ = heard("2000:enter 4000:gone 4000:count 30000:count 100:q")
     a, b = frames(log)[:2]

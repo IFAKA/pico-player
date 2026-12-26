@@ -7,6 +7,7 @@ static pic_t q[4]; static volatile unsigned qr,qw; /* core 0 reads, core 1 write
 static volatile int srow; /* rows of q[qr] the screen has taken */
 /* A video's sound on the headphones (film.h). The sound is the clock: a picture is due when its moment is heard. */
 static int phones; /* headphones are saved */
+static int small_sound=1; /* ask for the HE-AAC file (itag 139); off once it has failed here */
 static volatile int film; static int film_run; /* its sound is made here; both play, else both wait for a picture and some sound */
 static void idle1(void){ if(!film||!film_work())doze(); } /* core 1 with nothing to do: it helps with the sound */
 static void push(const pic_t *p){
@@ -209,6 +210,7 @@ static void film_lose(const char *why){ /* the picture goes on alone; a computer
 static void film_tick(int spare){ /* everywhere core 0 waits. spare: ms until the next picture is due */
     if(!film)return;
     os->sound_poll();
+    if(fm.broken||tk[1].off)small_sound=0; /* the small file failed: from the next video (or this one again) the other one */
     if(fm.broken){film_lose("no sound: cannot decode it"); return;}
     if(tk[1].off){film_lose("no sound: YouTube refused"); return;}
     if(sound_state()!=SOUND_READY){film_lose("no sound: headphones gone"); return;}
@@ -321,7 +323,7 @@ static void video_words(void){ /* this video's words and the next one's link, fr
 }
 /* /player once for both addresses. url: the picture's; `two` if the sound's is on the same server. 0 = no picture */
 static int resolve_both(void){
-    ytp_itag2=140; ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
+    ytp_itag2=small_sound?139:140; ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
     if(!both){ if(act||ytp_kept!=160)return 0; strcpy(url,ytp_keep); return split(); }
     char *picture_at=ytp_kept==160?ytp_keep:url,*sound_at=ytp_kept==160?url:ytp_keep;
     const char *a=strchr(picture_at+8,'/'),*b=strchr(sound_at+8,'/');

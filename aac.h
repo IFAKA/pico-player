@@ -146,7 +146,9 @@ static float quarter_pow(int e){ /* 2^(e/4) */
 int aac_open(struct aac *a,const unsigned char *asc,int n){
     if(n<2||n>64)return AAC_BAD;
     struct aac_bits b={asc,(unsigned)n,0};
-    unsigned type=get_bits(&b,5),rate=get_bits(&b,4),chans=get_bits(&b,4),short_frame=get_bits(&b,1);
+    unsigned type=get_bits(&b,5),rate=get_bits(&b,4),chans=get_bits(&b,4);
+    if(type==5||type==29){ if(get_bits(&b,4)==15)get_bits(&b,24); type=get_bits(&b,5); } /* HE-AAC said outright: its AAC-LC core is what we decode */
+    unsigned short_frame=get_bits(&b,1);
     if(type!=2||rate<3||rate>7||chans<1||chans>2||short_frame)return AAC_UNSUPPORTED;
     if(get_bits(&b,1))get_bits(&b,14); /* core coder delay */
     get_bits(&b,1);

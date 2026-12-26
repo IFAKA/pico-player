@@ -30,11 +30,11 @@ static void ytp_chr(unsigned c){ if(yp.cap)ytp_put(c); }
 static int ytp_punct(unsigned char c){
     yp.pend=0;
     if(c=='{'){ if(yj.prev=='['||yj.prev==','){yp.have_itag=0; yp.itag=0; yp.len=0; yp.over=0; yp.odepth=yj.depth+1;} }
-    else if(c=='}'&&yj.depth+1==yp.odepth&&yp.have_itag&&(yp.itag==ytp_itag||(ytp_itag2&&yp.itag==ytp_itag2))&&yp.len&&!yp.over){
+    else if(c=='}'&&yj.depth+1==yp.odepth&&yp.have_itag&&(yp.itag==ytp_itag||(ytp_itag2&&(yp.itag==ytp_itag2||(ytp_itag2==139&&yp.itag==140))))&&yp.len&&!yp.over){
         ytp_url[yp.len]=0; if(!ytp_itag2)return 1;
-        if(yp.itag==ytp_itag2&&strstr(ytp_url,"dubbed"))return 0; /* another voice */
+        if(yp.itag!=ytp_itag&&strstr(ytp_url,"dubbed"))return 0; /* another voice */
         if(!ytp_kept){memcpy(ytp_keep,ytp_url,yp.len+1); ytp_kept=yp.itag; return 0;}
-        return yp.itag!=ytp_kept;
+        return (yp.itag==ytp_itag)!=(ytp_kept==ytp_itag); /* one picture and one sound */
     }
     return 0;
 }

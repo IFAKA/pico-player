@@ -12,7 +12,8 @@ sound alone and decodes it on the Pico, with the song's picture, title and time 
 If they are off, it says so: switch them on and press space. No list while a song plays; `b` goes to it.
 
 **A video's sound plays on the headphones too:** picture and sound are two files, fetched in turns over one connection;
-the sound is the clock, and a picture is left out when the sound would run short. `-`/`=` set the volume. If the
+the sound is the clock, and a picture is left out when the sound would run short. `-`/`=` set the volume. The sound
+fetched is YouTube's small HE-AAC file, of which the 22.05 kHz core is decoded and doubled (nothing above 11 kHz; the 128 kbit/s one where there is none). If the
 headphones are off or go away, the picture plays on and says so.
 
 **With no headphones paired the sound is played by the computer:** the Mac on the USB cable plays it and can send your

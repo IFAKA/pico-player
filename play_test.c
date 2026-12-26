@@ -86,7 +86,7 @@ static int c_core1_start(void (*fn)(void),uint32_t *stack,size_t n){(void)stack;
 static void *c_lend(size_t *n){static _Alignas(16) unsigned char mem[128*1024]; *n=sizeof mem; return mem;} /* more than the Pico lends: pointers are twice as wide here */
 static void c_speed(int fast){fprintf(stderr,"speed %d\n",fast);}
 static void c_write(const char *s,size_t n){ if(n>7&&!memcmp(s,"\033]7777;",7)&&memcmp(s+7,"t;",2))fprintf(stderr,"mac %.*s\n",(int)n-8,s+7); }
-static unsigned char *song,*jpg,*sounds; static size_t song_len,jpg_len,sounds_len; /* sounds: a video's sound, MEDIA.m4a beside it */
+static unsigned char *song,*jpg,*sounds,*he; static size_t song_len,jpg_len,sounds_len,he_len; /* sounds: a video's sound, MEDIA.m4a beside it */
 static char req[8192]; static size_t req_len; static char reply[1<<16]; static const unsigned char *body; static size_t reply_len,body_len,at; static int open_,answered;
 static int c_open(const char *host,int port,int secure,const struct root *roots,int n){
     (void)port; if(!secure||!roots||n<1){fprintf(stderr,"unchecked connection\n"); exit(1);}
@@ -118,12 +118,13 @@ static void answer(void){
     }else if(strstr(line,"x/ab/cd/ef/")){
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",jpg_len); body=jpg; body_len=jpg_len;
     }else if(strstr(line,"/player")){
-        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n{\"streamingData\":{\"adaptiveFormats\":[{\"itag\":160,\"url\":\"https://media.test/a.mp4\"},{\"itag\":140,\"url\":\"https://media.test/a.m4a\"}]}}");
+        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n{\"streamingData\":{\"adaptiveFormats\":[{\"itag\":160,\"url\":\"https://media.test/a.mp4\"},%s{\"itag\":140,\"url\":\"https://media.test/a.m4a\"}]}}",
+            he?"{\"itag\":139,\"url\":\"https://media.test/h.m4a\"},":"");
     }else if(!strncmp(line,"GET /vi/",8)){
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",jpg_len); body=jpg; body_len=jpg_len;
-    }else if((!strncmp(line,"GET /a.mp4",10)||!strncmp(line,"GET /a.m4a",10))){
+    }else if((!strncmp(line,"GET /a.mp4",10)||!strncmp(line,"GET /a.m4a",10)||!strncmp(line,"GET /h.m4a",10))){
         const char *r=strstr(req,"Range: bytes="); size_t from=r?strtoul(r+13,NULL,10):0,to=0;
-        const unsigned char *file=sounds&&!strncmp(line,"GET /a.m4a",10)?sounds:song; size_t all=file==song?song_len:sounds_len;
+        const unsigned char *file=he&&!strncmp(line,"GET /h.m4a",10)?he:sounds&&!strncmp(line,"GET /a.m4a",10)?sounds:song; size_t all=file==song?song_len:file==he?he_len:sounds_len;
         if(r){const char *d=strchr(r+13,'-'); if(d&&d[1]>='0'&&d[1]<='9')to=strtoul(d+1,NULL,10); else to=all?all-1:0;}
         if(from>all)from=all;
         if(to<from||to>=all)to=all?all-1:0;
@@ -160,7 +161,8 @@ extern const struct guest app_head;
 int main(int argc,char **argv){
     if(argc<6)return 2;
     song=slurp(argv[1],&song_len);
-    {char beside[600]; snprintf(beside,sizeof beside,"%s.m4a",argv[1]); FILE *f=fopen(beside,"rb"); if(f){fclose(f); sounds=slurp(beside,&sounds_len);}} jpg=slurp(argv[2],&jpg_len); outdir=argv[3]; script=argv[5];
+    {char beside[600]; snprintf(beside,sizeof beside,"%s.m4a",argv[1]); FILE *f=fopen(beside,"rb"); if(f){fclose(f); sounds=slurp(beside,&sounds_len);}
+     snprintf(beside,sizeof beside,"%s.he.m4a",argv[1]); if((f=fopen(beside,"rb"))){fclose(f); he=slurp(beside,&he_len);}} jpg=slurp(argv[2],&jpg_len); outdir=argv[3]; script=argv[5];
     if(strstr(argv[1],".m4a"))step=4;
     if(!strncmp(script,"none ",5)){no_phones=1; script+=5;}
     struct core core={.calls=CORE_CALLS,.write=c_write,.read_key=c_read_key,.key_ready=c_key_ready,.millis=c_millis,.sleep=c_sleep,.wifi_state=c_wifi,

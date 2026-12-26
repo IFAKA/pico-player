@@ -128,5 +128,19 @@ int main(int argc,char **argv){
         track_song(r,"VIDEOVIDEO4","Give Life Back to Music","",out); if(strcmp(out,"VIDEOVIDEO4")){printf("FAIL no artist %s\n",out); fails++;}
         track_song(r,"VIDEOVIDEO3","Give Life Back to Music","Someone Else",out); if(strcmp(out,"VIDEOVIDEO3")){printf("FAIL other artist %s\n",out); fails++;}
     }
+    { /* a video's two addresses: the sound is 139 (HE-AAC) when there, else 140; the picture's and the sound's order do not matter */
+        static char kept[YTP_URL];
+        const struct{const char *name,*list,*sound;} c[]={
+            {"139 before 140","{\"itag\":160,\"url\":\"v\"},{\"itag\":139,\"url\":\"he\"},{\"itag\":140,\"url\":\"lc\"}","he"},
+            {"no 139","{\"itag\":160,\"url\":\"v\"},{\"itag\":140,\"url\":\"lc\"}","lc"},
+            {"sound listed first","{\"itag\":139,\"url\":\"he\"},{\"itag\":140,\"url\":\"lc\"},{\"itag\":160,\"url\":\"v\"}","he"}};
+        for(int i=0;i<3;i++){
+            char json[600]; snprintf(json,sizeof json,"{\"streamingData\":{\"adaptiveFormats\":[%s]}}",c[i].list);
+            ytp_itag2=139; ytp_keep=kept;
+            int r=run(plain,json,0,1); const char *video=ytp_kept==160?kept:ytp_url,*sound=ytp_kept==160?ytp_url:kept;
+            if(r!=1||strcmp(video,"v")||strcmp(sound,c[i].sound)){printf("FAIL %s: %d %s %s\n",c[i].name,r,video,sound); fails++;}
+            ytp_itag2=0;
+        }
+    }
     printf(fails?"FAILED\n":"all ok\n"); return fails!=0;
 }

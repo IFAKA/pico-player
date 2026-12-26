@@ -18,12 +18,13 @@ static struct {
     int state,moov,open,bad; volatile int broken; int ended,started;
     unsigned segs,stride,entry,entries,base; unsigned scale; unsigned long long time; /* reading the index */
     unsigned at,target;                         /* samples: the next frame; where to begin */
+    int up; short hist[2][5];                   /* 2: the file is 22.05 kHz, doubled here; the last samples of the frame before */
     const unsigned char *size; unsigned step,fixed,frame,frames; /* the frames of this moof */
     volatile int job; unsigned bytes;           /* a frame stands in pcm: 1 waiting to be made, 2 being made */
     uint32_t first; int most;                   /* the sample heard first since the last jump; the speaker's room when empty */
 } fm;
 static int film_job(void){ return __atomic_load_n(&fm.job,__ATOMIC_ACQUIRE); }
-static void film_begin(struct film *m){ memset(&fm,0,sizeof fm); fm.m=m; fm.most=sound_room(); }
+static void film_begin(struct film *m){ memset(&fm,0,sizeof fm); fm.m=m; fm.most=sound_room(); fm.up=1; }
 static uint32_t film_ms(void){ return (uint32_t)(((unsigned long long)fm.first+sound_played())*10/441); }
 static int film_ready(void){ return fm.ended||(fm.started&&sound_room()<fm.most*4/10); } /* enough waits to start */
 static int film_dry(void){ return !fm.ended&&sound_room()==fm.most; }
@@ -33,12 +34,13 @@ static void film_seek(uint32_t ms){ /* the speaker was dropped, core 1 is stoppe
     while(i+1<fm.segs&&fm.m->segat[i+1]<=to)i++;
     fm.state=FILM_BOX; fm.ended=fm.started=fm.job=0; fm.target=fm.first=to;
     fm.at=fm.segs?fm.m->segat[i]:0; turns_go(1,fm.segs?fm.m->segoff[i]:0);
-    memset(fm.m->aac.over,0,sizeof fm.m->aac.over);
+    memset(fm.m->aac.over,0,sizeof fm.m->aac.over); memset(fm.hist,0,sizeof fm.hist);
 }
 static unsigned film_size(unsigned i){ return fm.size?be32(fm.size+i*fm.step):fm.fixed; }
 static int film_moov(void){
     unsigned len; const unsigned char *p=find_box(fm.m->box,fm.have,"esds",&len),*c=p?find_config(p,len,&len):0;
-    if(!c||aac_open(&fm.m->aac,c,(int)len)||fm.m->aac.rate_index!=4)return 0; /* only 44.1 kHz: what the headphones get */
+    if(!c||aac_open(&fm.m->aac,c,(int)len))return 0;
+    if(fm.m->aac.rate_index==7)fm.up=2; else if(fm.m->aac.rate_index!=4)return 0; /* the headphones get 44.1 kHz */
     p=find_box(fm.m->box,fm.have,"trex",&len); trex_size=p&&len>=20?be32(p+16):0;
     fm.open=1; return 1;
 }
@@ -49,7 +51,7 @@ static int film_moof(void){ /* the frames' sizes; they stay in box until the nex
 static int film_mdat(void){ /* what comes before the target is not even fetched */
     if(!fm.open)return 0;
     unsigned skip=0;
-    while(fm.frame<fm.frames&&fm.at+1024<=fm.target){ unsigned n=film_size(fm.frame++); if(n>fm.left-skip)return 0; skip+=n; fm.at+=1024; }
+    while(fm.frame<fm.frames&&fm.at+1024*(unsigned)fm.up<=fm.target){ unsigned n=film_size(fm.frame++); if(n>fm.left-skip)return 0; skip+=n; fm.at+=1024*(unsigned)fm.up; }
     if(skip<=turns_have(1))turns_take(1,0,skip); else turns_go(1,turns_at(1)+skip);
     fm.left-=skip; fm.state=FILM_FRAMES; return 1;
 }
@@ -91,15 +93,33 @@ static int film_do(void){ /* 1 something was done, 0 not now, -1 this is not a v
     if(fm.frame==fm.frames){fm.state=FILM_SKIP; return 1;}
     unsigned n=film_size(fm.frame);
     if(!n||n>sizeof fm.m->pcm||n>fm.left)return -1;
-    if(have<n||film_job()||sound_room()<1024)return 0;
+    if(have<n||film_job()||sound_room()<1024*fm.up)return 0;
     turns_take(1,fm.m->pcm,n); fm.left-=n;
     if(!fm.started){fm.started=1; fm.first=fm.at;}
-    fm.bytes=n; fm.at+=1024; fm.frame++; __atomic_store_n(&fm.job,1,__ATOMIC_RELEASE); wake(); return 1;
+    fm.bytes=n; fm.at+=1024*(unsigned)fm.up; fm.frame++; __atomic_store_n(&fm.job,1,__ATOMIC_RELEASE); wake(); return 1;
+}
+/* a frame at 22.05 kHz to 44.1: each sample as it is, and one between it and the next (6 taps). The decoder's scratch,
+ * idle between frames, takes half a frame's worth at a time. */
+static void film_double(const short *in){
+    short *out=(short *)fm.m->aac.work; _Static_assert(sizeof fm.m->aac.work>=1024*2*sizeof(short),"no room to double");
+    for(int half=0;half<2;half++){
+        for(int c=0;c<2;c++){
+            int h0=fm.hist[c][0],h1=fm.hist[c][1],h2=fm.hist[c][2],h3=fm.hist[c][3],h4=fm.hist[c][4];
+            const short *p=in+half*1024+c; short *o=out+c;
+            for(int n=0;n<512;n++,p+=2,o+=4){
+                int x=*p,v=(3*(h0+x)-25*(h1+h4)+150*(h2+h3)+128)>>8;
+                o[0]=(short)h2; o[2]=(short)(v<-32768?-32768:v>32767?32767:v);
+                h0=h1; h1=h2; h2=h3; h3=h4; h4=x;
+            }
+            fm.hist[c][0]=h0; fm.hist[c][1]=h1; fm.hist[c][2]=h2; fm.hist[c][3]=h3; fm.hist[c][4]=h4;
+        }
+        sound_write(out,1024);
+    }
 }
 static int film_work(void){ /* either core: make the frame that waits, if there is one */
     int ready=1; if(film_job()!=1||!__atomic_compare_exchange_n(&fm.job,&ready,2,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
     unsigned from=os->millis(); st.aac_n++;
-    if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad))sound_write(fm.m->pcm,1024);
+    if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad)){ if(fm.up==2)film_double(fm.m->pcm); else sound_write(fm.m->pcm,1024); }
     else __atomic_store_n(&fm.broken,1,__ATOMIC_RELAXED);
     st.aac_ms+=os->millis()-from;
     __atomic_store_n(&fm.job,0,__ATOMIC_RELEASE); return 1;
