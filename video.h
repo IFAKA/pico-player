@@ -302,9 +302,9 @@ static int watch(void){
         st.skip+=skip;
         if(frozen||(!skip&&(!cover||dirty))){unsigned from=os->millis(); show(); st.shown++; st.show_ms+=os->millis()-from;}
         if(film&&os->millis()-st.at>=5000u){ /* to the computer: USB, kept by PICOOS_LOG */
-            char b[300]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u free %u recv %u empty %u late %u stops %u still %u\r\n",
-                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr),st.slept,st.recv_ms,st.empty_ms,st.late,st.stops,st.still_ms);
-            tell(b); unsigned asked_at=st.asked_at,still_at=st.still_at; memset(&st,0,sizeof st); st.at=os->millis(); st.asked_at=asked_at; st.still_at=still_at; /* one may be on its way */
+            char b[300]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u free %u recv %u empty %u late %u stops %u still %u starve %u frame %u pics %u\r\n",
+                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr),st.slept,st.recv_ms,st.empty_ms,st.late,st.stops,st.still_ms,st.starve_ms,(unsigned)frame_us,(unsigned)(seen-st.pics)); st.pics=0;
+            tell(b); unsigned asked_at=st.asked_at,still_at=st.still_at; memset(&st,0,sizeof st); st.at=os->millis(); st.asked_at=asked_at; st.still_at=still_at; st.pics=seen; /* one may be on its way */
         } /* a cover does not move: only when the clock or the controls change */
         if(dirty){paint_sides(); dirty=0;}
         if(frozen){want_pause=0; pause_play(); frozen=0;}

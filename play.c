@@ -250,7 +250,7 @@ static int connect_media(void){ /* ask for everything from byte `got` on; 1 = it
 }
 static void relink(unsigned at){shut(); linked=0; retry_at=at; turns_again();}
 /* MEASURING why a video's sound stutters; goes once that is known. waited: ms with no piece coming, only a question out */
-static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip,slept,recv_ms,empty_at,empty_ms,late,stops,still_at,still_ms;} st;
+static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip,slept,recv_ms,empty_at,empty_ms,late,stops,still_at,still_ms,starve_ms,pics;} st;
 static int ask_piece(unsigned now){ /* the next one, if it is its time; 0 = the connection is lost */
     static char tail[256]; int t=turns_next(tail,sizeof tail,host); if(t<0)return 1;
     const char *at=t?tk[1].path:path;
@@ -328,7 +328,7 @@ static int get(void *p,unsigned n){
         unsigned have=wr-rd;
         if(!have){
             if(over&&wr==rd)return 0;
-            if(!songs){idle1(); continue;}
+            if(!songs){unsigned f0=os->millis(); idle1(); st.starve_ms+=os->millis()-f0; continue;} /* MEASURING: the decoder has no bytes */
             if(dead)return 0;
             tick(); if(wr==rd&&!act)os->sleep(2); continue;
         }
