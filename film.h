@@ -42,11 +42,14 @@ static void film_seek(uint32_t ms){ /* the speaker was dropped, core 1 is stoppe
     memset(fm.hist,0,sizeof fm.hist);
 }
 static unsigned film_size(unsigned i){ return fm.size?be32(fm.size+i*fm.step):fm.fixed; }
+static unsigned film_asc; /* MEASURING: what the sound file says it is */
 static int film_moov(void){
     unsigned len; const unsigned char *p=find_box(fm.m->box,fm.have,"esds",&len),*c=p?find_config(p,len,&len):0;
     if(!c)return 0;
-    if(os->sound_aac(0,0)){ /* MEASURING: sent as it is, only AAC-LC 44.1 stereo. aac_open() would wipe the ring, which stands in it */
-        if(len<2||c[0]!=0x12||(c[1]&0xF8)!=0x10)return 0;
+    if(os->sound_aac(0,0)){ /* MEASURING: sent as it is, only AAC-LC stereo, at 44.1 (1) or 22.05 kHz (2). aac_open() would wipe the ring, which stands in it */
+        int lo=os->sound_aac(0,0)==2; film_asc=len>=2?(unsigned)c[0]<<8|c[1]:0;
+        if(len<2||c[0]!=(lo?0x13:0x12)||(c[1]&0xF8)!=(lo?0x90:0x10))return 0;
+        if(lo)fm.up=2;
         p=find_box(fm.m->box,fm.have,"trex",&len); trex_size=p&&len>=20?be32(p+16):0;
         fm.open=1; return 1;
     }
