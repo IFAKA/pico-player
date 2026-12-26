@@ -14,11 +14,8 @@ struct film { /* everything the sound needs: it stands where the decoder's arena
 } __attribute__((aligned(8)));
 enum { FILM_BOX, FILM_KEEP, FILM_INDEX, FILM_ENTRIES, FILM_SKIP, FILM_FRAMES };
 _Static_assert(offsetof(struct film,speaker)==offsetof(struct film,ring)+8192,"the two are one block when sent as it is");
-/* MEASURING: sent as it is, the download pauses over 1 s and the picture's 8 KB ran out. So: the picture's ring is 16 KB
- * where the decoder's numbers were (aac.spec), the sound's 16 KB is `ring` and the front of `speaker`, and the headphones
- * take the 8 KB the picture's ring had */
-static void film_call(struct film *m){
-    if(os->sound_aac(0,0))sound_start(vring,VIDEO_RING); else sound_start(m->speaker,sizeof m->speaker);
+static void film_call(struct film *m){ /* MEASURING: sent as it is, `ring` stands idle: the headphones' reserve takes it */
+    if(os->sound_aac(0,0))sound_start(m->ring,sizeof m->ring+sizeof m->speaker); else sound_start(m->speaker,sizeof m->speaker);
 }
 static struct {
     struct film *m; unsigned have,left; /* of a moov or moof box; bytes left of the box we are in */
