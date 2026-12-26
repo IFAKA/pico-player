@@ -82,6 +82,11 @@ static void *al(void *c,WORD32 a,WORD32 n){
 }
 static void fr(void *c,void *p){if(p!=pictures)free(p);}
 static volatile unsigned errs;
+/* What the heap ever held, of all the RAM it may hold: the number that says whether the player fits inside picoos. */
+static void ram_say(void){
+    extern unsigned long __malloc_max_sbrked_mem; extern char __end__[],__HeapLimit[];
+    printf("ram: heap peak %lu of %u\n",__malloc_max_sbrked_mem,(unsigned)(__HeapLimit-__end__));
+}
 static unsigned fpos; /* how far the file has been read */
 static int get(void *p,unsigned n){fpos+=n; return stream_get(p,n);}
 static int put(const void *p,unsigned n);
@@ -561,7 +566,7 @@ int main(void){
         srow=0; __dmb(); qr++; __sev();
         if(stalled){stalled=0; status(""); osd_open();}
         keys();
-        if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
-        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); mark=now;n=late=worst=total=0;}
+        if(!total&&!n){printf("heap free %u\n",(unsigned)mallinfo().fordblks); ram_say();}
+        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); ram_say(); mark=now;n=late=worst=total=0;}
     }
 }
