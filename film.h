@@ -41,6 +41,7 @@ static int film_moov(void){
     unsigned len; const unsigned char *p=find_box(fm.m->box,fm.have,"esds",&len),*c=p?find_config(p,len,&len):0;
     if(!c||aac_open(&fm.m->aac,c,(int)len))return 0;
     if(fm.m->aac.rate_index==7)fm.up=2; else if(fm.m->aac.rate_index!=4)return 0; /* the headphones get 44.1 kHz */
+    if(os->sound_aac(0,0)&&(fm.up==2||fm.m->aac.channels!=2))return 0; /* MEASURING: sent as it is, only 44.1 stereo */
     p=find_box(fm.m->box,fm.have,"trex",&len); trex_size=p&&len>=20?be32(p+16):0;
     fm.open=1; return 1;
 }
@@ -119,7 +120,8 @@ static void film_double(const short *in){
 static int film_work(void){ /* either core: make the frame that waits, if there is one */
     int ready=1; if(film_job()!=1||!__atomic_compare_exchange_n(&fm.job,&ready,2,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
     unsigned from=os->millis(); st.aac_n++;
-    if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad)){ if(fm.up==2)film_double(fm.m->pcm); else sound_write(fm.m->pcm,1024); }
+    if(os->sound_aac(0,0))os->sound_aac((unsigned char*)fm.m->pcm,(int)fm.bytes); /* MEASURING: nothing to unpack */
+    else if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad)){ if(fm.up==2)film_double(fm.m->pcm); else sound_write(fm.m->pcm,1024); }
     else __atomic_store_n(&fm.broken,1,__ATOMIC_RELAXED);
     st.aac_ms+=os->millis()-from;
     __atomic_store_n(&fm.job,0,__ATOMIC_RELEASE); return 1;

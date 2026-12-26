@@ -324,8 +324,8 @@ static void video_words(void){ /* this video's words and the next one's link, fr
 }
 /* /player once for both addresses. url: the picture's; `two` if the sound's is on the same server. 0 = no picture */
 static int resolve_both(void){
-    ytp_itag2=small_sound?139:140; ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
-    {char b[64]; snprintf(b,sizeof b,"\r\nstats: pick asked %d got %u saw %u both %d\r\n",small_sound?139:140,ytp_kept==160?yp.itag:ytp_kept,ytp_saw,both); tell(b);}
+    ytp_itag2=small_sound&&!os->sound_aac(0,0)?139:140; /* AAC as it is: the headphones take only 140 */ ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
+    {char b[64]; snprintf(b,sizeof b,"\r\nstats: pick asked %d got %u saw %u both %d\r\n",small_sound&&!os->sound_aac(0,0)?139:140,ytp_kept==160?yp.itag:ytp_kept,ytp_saw,both); tell(b);}
     if(!both){ if(act||ytp_kept!=160)return 0; strcpy(url,ytp_keep); return split(); }
     char *picture_at=ytp_kept==160?ytp_keep:url,*sound_at=ytp_kept==160?url:ytp_keep;
     const char *a=strchr(picture_at+8,'/'),*b=strchr(sound_at+8,'/');
