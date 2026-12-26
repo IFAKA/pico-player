@@ -340,7 +340,8 @@ static int resolve_both(void){
         sound_least=PIECE;
         if(os->sound_aac(0,0)){
             _Static_assert(sizeof film_mem->aac.spec+sizeof film_mem->aac.over==16384,"the ring's size is a power of two");
-            tk[1].ring=(unsigned char *)film_mem->aac.spec; tk[1].size=16384; sound_least=2*PIECE;
+            tk[1].size=16384; sound_least=2*PIECE; /* film.h, film_call() */
+            tk[0].ring=(unsigned char *)film_mem->aac.spec; tk[0].size=16384; ring=tk[0].ring; ring_size=16384;
         }
     }
     if(picture_at!=url)strcpy(url,picture_at);
@@ -372,7 +373,7 @@ static int watch_one(int cell){
     load_step(LCD_W*3/4); status("loading video...");
     os->speed(1);
     int how=watch();
-    os->core1_stop(); shut(); linked=0; os->speed(0);
+    os->core1_stop(); shut(); linked=0; os->speed(0); ring=vring; ring_size=VIDEO_RING;
     if(phones){film=film_run=0; sound_play(0); sound_drop();}
     two=0;
     return how;
