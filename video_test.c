@@ -79,6 +79,12 @@ static void answer(void){
         n+=row(j+n,(int)sizeof j-n,"Second Video","BBBBBBBBBBB"); j[n++]=',';
         n+=row(j+n,(int)sizeof j-n,"Third Video","CCCCCCCCCCC"); snprintf(j+n,sizeof j-n,"]}");
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n%s",j);
+    }else if(strstr(line,"/resource/")){
+        char j[4096]; int n=0;
+        for(int i=0;i<8;i++)n+=snprintf(j+n,sizeof j-n,"\"236x\":{\"width\":236,\"height\":354,\"url\":\"https://i.pinimg.com/236x/ab/cd/ef/%032d.jpg\"},",i);
+        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n{%s}",j);
+    }else if(strstr(line,"x/ab/cd/ef/")){
+        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",jpg_len); body=jpg; body_len=jpg_len;
     }else if(strstr(line,"/player")){
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n{\"streamingData\":{\"adaptiveFormats\":[{\"itag\":160,\"url\":\"https://media.test/a.mp4\"}]}}");
     }else if(!strncmp(line,"GET /vi/",8)){

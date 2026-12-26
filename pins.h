@@ -3,7 +3,9 @@
  * The answer (400 KB) is read as it arrives, only the pictures' names are kept. A picture's file is kept in memory
  * (`file`) and read again for every view (pjpeg.h): its pixels would not fit. */
 #include "pjpeg.h"
+#ifndef PINS_LINK
 #include "lcd.h"
+#endif
 #define PINS 60
 #define PIN_NAME 48                /* "ab/cd/ef/<32 hex>.jpg" */
 #define IDX_CAP (40*1024u)          /* the row notes (pj_index), at the end of pictures */
@@ -11,7 +13,6 @@
 #define IDX ((pj_idx*)(pictures+ARENA))
 #define FILE_MAX (136*1024u)       /* the biggest 736 px file seen was 124 KB; a bigger one is shown from 474 px */
 static char (*const pin)[PIN_NAME]=(void*)nal; static int npins; /* PINS names */
-static struct {unsigned char *to; unsigned cap,len,got,hl; int body,search,done;} dl;
 static unsigned char *file; static unsigned file_len;
 /* ---- the search answer: find each pin's 236 px picture ---- */
 static const char PIN_A[]="\"236x\":{\"width\":236,\"height\":",PIN_B[]=",\"url\":\"https://i.pinimg.com/236x/";
@@ -29,6 +30,21 @@ static int pin_byte(unsigned char c){ /* 1 = the list is full */
     }
     return npins==PINS;
 }
+static unsigned pin_query(const char *words){ /* the request, at the start of pictures */
+    char *req=(char*)pictures; unsigned cap=2048,n;
+    n=snprintf(req,cap,"GET /resource/BaseSearchResource/get/?data=%%7B%%22options%%22%%3A%%7B%%22query%%22%%3A%%22");
+    for(const unsigned char *w=(const unsigned char*)words;*w&&n<1200;w++){
+        if((*w|32)>='a'&&(*w|32)<='z'||*w>='0'&&*w<='9')req[n++]=*w;
+        else if(*w!='"'&&*w!='\\')n+=snprintf(req+n,cap-n,"%%%02X",*w);
+    }
+    n+=snprintf(req+n,cap-n,"%%22%%2C%%22scope%%22%%3A%%22pins%%22%%2C%%22page_size%%22%%3A60%%7D%%2C%%22context%%22%%3A%%7B%%7D%%7D HTTP/1.1\r\n"
+        "Host: www.pinterest.com\r\nUser-Agent: Mozilla/5.0\r\nX-Pinterest-PWS-Handler: www/search/[scope].js\r\nConnection: close\r\n\r\n");
+    return n;
+}
+#ifdef PINS_LINK /* inside picoos (video.c): the same two questions over its link */
+#include "pins_link.h"
+#else
+static struct {unsigned char *to; unsigned cap,len,got,hl; int body,search,done;} dl;
 static err_t pin_got(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
     if(!p){dl.done=1; altcp_recv(c,NULL); altcp_err(c,NULL); pcb=NULL; if(altcp_close(c)){altcp_abort(c); return ERR_ABRT;} return ERR_OK;}
     for(struct pbuf *q=p;q&&!dl.done;q=q->next){
@@ -85,18 +101,12 @@ static int pin_fetch(int i,const char *size){
     return 0;
 }
 static void pin_search(const char *words){
-    char *req=(char*)pictures; unsigned cap=2048,n;
-    n=snprintf(req,cap,"GET /resource/BaseSearchResource/get/?data=%%7B%%22options%%22%%3A%%7B%%22query%%22%%3A%%22");
-    for(const unsigned char *w=(const unsigned char*)words;*w&&n<1200;w++){
-        if((*w|32)>='a'&&(*w|32)<='z'||*w>='0'&&*w<='9')req[n++]=*w;
-        else if(*w!='"'&&*w!='\\')n+=snprintf(req+n,cap-n,"%%%02X",*w);
-    }
-    n+=snprintf(req+n,cap-n,"%%22%%2C%%22scope%%22%%3A%%22pins%%22%%2C%%22page_size%%22%%3A60%%7D%%2C%%22context%%22%%3A%%7B%%7D%%7D HTTP/1.1\r\n"
-        "Host: www.pinterest.com\r\nUser-Agent: Mozilla/5.0\r\nX-Pinterest-PWS-Handler: www/search/[scope].js\r\nConnection: close\r\n\r\n");
+    char *req=(char*)pictures; unsigned n=pin_query(words);
     npins=0; memset(&scan,0,sizeof scan); memset(&dl,0,sizeof dl); dl.search=1; yth_reset();
     if(pin_connect("www.pinterest.com")&&!altcp_write(pcb,req,n,TCP_WRITE_FLAG_COPY)&&!altcp_output(pcb))pin_wait();
     drop();
 }
+#endif
 /* ---- drawing ---- */
 /* Pinterest's view stays 320x240, centred on a bigger screen: a whole view is kept in the pictures' memory, and a
  * bigger one does not fit. */
@@ -257,12 +267,16 @@ static int view(int at){
         }
     }
 }
+#ifndef PINS_LINK
 static void pins_fail(const char *why){
     load_end(); lcd_bar(0,1,0); notice(why);
     for(int i=0;i<3;i++){printf("pins failed: %s\n",why); sleep_ms(1000);}
     back_to_os();
 }
+#endif
 static void pins_wait(void){ load_end(); lcd_bar(0,1,0); for(int i=0;i<6;i++)rect(cellx(i),celly(i),CW,CH,0x2104); wait_box(); }
+static void pins_loop(char *words);
+#ifndef PINS_LINK
 static void pins_run(const char *ssid,const char *pass){ /* never returns */
     static char words[sizeof query];
     pinning=1; net_name=ssid; net_pass=pass; strcpy(words,query+1);
@@ -277,6 +291,10 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
     cyw43_wifi_pm(&cyw43_state,CYW43_NONE_PM);
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)pins_fail("secure link failed");
+    pins_loop(words);
+}
+#endif
+static void pins_loop(char *words){ /* never returns */
     for(;;){
         status("SEARCHING");
         pin_search(words);
@@ -298,7 +316,7 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
             else if(!time_reached(hush))c=-1;
             if(c=='q'||c==27||c==3)back_to_os();
             else if(c=='/'){ /* new words, here: Wi-Fi is up */
-                query[0]=3; query[1]=0; ask_words(0); strcpy(words,query+1); pins_wait(); again=1;
+                query[0]=3; query[1]=0; ask_words(0); strcpy(words,query+1); pins_wait(); again=1; /* words: sizeof query bytes */
             }
             else if((c==';'||c=='n')&&first+6<npins)turn=1;
             else if((c=='a'||c=='p')&&page)turn=-1;

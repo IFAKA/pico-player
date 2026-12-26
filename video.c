@@ -5,6 +5,7 @@
  * for the decoder. `music` with no headphones runs here too (the cover, the sound on the computer), without queue, album
  * or radio. video_test.py runs all of it on the Mac. */
 #include <ctype.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -633,24 +634,24 @@ static int play(int cell){
 /* ---- the search box, the list and the grid ---- */
 static void box_draw(const char *words,int music,int up){
     char b[124];
-    text(4,LCD_H/2-40,2,music?"search YouTube Music:":"search YouTube:",C_GREY);
+    text(4,LCD_H/2-40,2,music==3?"search Pinterest:":music?"search YouTube Music:":"search YouTube:",C_GREY);
     snprintf(b,sizeof b,"%s_%25s",box_tail(words,25),""); text(4,LCD_H/2-8,2,b,C_WHITE);
     text(4,LCD_H-40,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
     text(4,LCD_H-18,1,"Enter search   Esc back",C_DIM);
 }
 static int ask_words(void){ /* 1 = query is new, 0 = left */
-    char words[95]=""; int up=-1,changed=1,music=query[0]==2;
+    char words[95]=""; int up=-1,changed=1,music=query[0]==2||query[0]==3?query[0]:0; /* the mark: 2 music, 3 pins */
     load_end(); lcd_bar(0,1,0);
     for(;;){
         int now=os->wifi_state()==PLAT_WIFI_UP;
         if(changed||now!=up){up=now; box_draw(words,music,up); changed=0;}
         if(!os->key_ready(20))continue;
         int k=os->read_key(); if(k==KEY_EOF)return 0;
-        int r=box_typed(words,sizeof words-1-(unsigned)music,k); changed=1;
+        int r=box_typed(words,sizeof words-1-(music!=0),k); changed=1;
         if(r<0)return 0;
         if(r>0&&*words)break;
     }
-    snprintf(query,sizeof query,"%s%s",music?"\x02":"",words); qpage=0; return 1;
+    char mark[2]={(char)music,0}; snprintf(query,sizeof query,"%s%s",mark,words); qpage=0; return 1;
 }
 static int search_page(void){ /* one page of the list; 0 = nothing came, the list stays */
     char *rows=(char *)ring;
@@ -695,10 +696,47 @@ static int browse(int *cell){
     }
 }
 
+/* ---- pins: Pinterest, the player's pins.h over our link and screen ---- */
+static jmp_buf pins_out;
+static int pin_key(void){int c=key(); return c>0&&c<FROM_COMPUTER?c:-1;}
+static void pin_ask(char *words){ if(!ask_words())longjmp(pins_out,1); strcpy(words,query+1); }
+#define PINS_LINK
+#define key() pin_key()
+#define ask_words(x) pin_ask(words)
+#define back_to_os() longjmp(pins_out,1)
+#define sleep_ms(ms) os->sleep(ms)
+#define printf(...) ((void)0)
+#define cyw43_arch_poll() ((void)0)
+#define kb_asleep() 0
+#define woke(c) 1
+#define time_reached(t) 1
+#define keyboard_call() ((void)0)
+static const int kb_skip,hush;
+static void pins_fail(const char *why){ trouble(why); longjmp(pins_out,1); }
+#include "pins.h"
+#undef key
+#undef ask_words
+#undef back_to_os
+#undef sleep_ms
+#undef printf
+static int pins(const char *words){
+    static char typed[sizeof query];
+    size_t lent=0; file=os->lend(&lent); file_cap=(unsigned)lent;
+    if(!file){trouble("pins: not from a program"); return PLAT_EIO;}
+    snprintf(query,sizeof query,"\x03%s",words);
+    if(!setjmp(pins_out)){
+        if(*words)strcpy(typed,query+1); else pin_ask(typed);
+        pins_wait();
+        pins_loop(typed);
+    }
+    shut(); load_end(); return PLAT_OK;
+}
+
 static int run(const struct core *core,const char *words){
     os=core; os->screen(1);
     for(int i=0;i<256;i++){ty[i]=(i-16)*75+32; tv_r[i]=(i-128)*102; tv_g[i]=(i-128)*-52; tu_g[i]=(i-128)*-25; tu_b[i]=(i-128)*129;}
     act=A_NONE; list[0]=0; qpage=0;
+    if(words[0]==3)return pins(words+1);
     int search=1,cell=0,direct=!strncmp(words,"https://",8);
     if(direct){
         if(!take(words)){trouble("not a YouTube video link"); return PLAT_EINVAL;}
@@ -741,6 +779,7 @@ out:
 void *_sbrk(ptrdiff_t n){(void)n; return (void *)-1;}
 void __assert_func(const char *f,int l,const char *fn,const char *what){(void)f;(void)l;(void)fn;(void)what; for(;;);}
 void *memalign(size_t a,size_t n){(void)a;(void)n; return NULL;}
+void __aeabi_unwind_cpp_pr0(void){} /* setjmp asks for it */
 #endif
 
 APP("yt", "videos", run);

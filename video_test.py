@@ -21,8 +21,10 @@ sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=256x144:ra
    "+empty_moov+default_base_moof+global_sidx+frag_keyframe", OUT / "one.mp4")
 sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=120x90:duration=1", "-frames:v", 1, "-pix_fmt", "yuvj420p", OUT / "cover.jpg")
 
-def app(keys, words="cats", video=OUT / "one.mp4"):
-    r = sh(OUT / "video_test", video, OUT / "cover.jpg", OUT, words, keys)
+sh("sh", "-c", "magick -size 236x354 plasma:fractal ppm:- | cjpeg -progressive -quality 80 > '%s'" % (OUT / "pin.jpg"))
+
+def app(keys, words="cats", video=OUT / "one.mp4", picture=OUT / "cover.jpg"):
+    r = sh(OUT / "video_test", video, picture, OUT, words, keys)
     return r.stderr.decode()
 
 def frames(log):
@@ -72,6 +74,10 @@ def test_the_youtube_clip():
     head.write_bytes(clip.read_bytes()[:200000])
     log = app("2000:enter 6000:shot 100:q", video=head)
     assert frames(log)[-1] > 60, log
+
+def test_pins_grid_one_picture_and_back():
+    log = app("2000:shot 100:enter 2000:shot 100:f 1000:l 1000:shot 100:s 1000:n 1000:q", "\x03cats", picture=OUT / "pin.jpg")
+    assert "GET /resource/" in log and log.count("GET /236x/") >= 7 and "GET /736x/" in log and "end 0" in log, log
 
 failed = 0
 for name, f in list(globals().items()):
