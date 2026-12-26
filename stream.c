@@ -69,6 +69,7 @@ static void idle(void){ cyw43_arch_poll(); if(song_on){watchdog_update(); sound_
 static int pics,gridded,pinning; /* fetching a picture; showing the grid; Pinterest (pins.h) */
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list, or to picoos */
     load_end(); lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
+    text(4,LCD_H-30,1,"going back...   q quit",0x7C72);
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
     if(gridded||pinning)back_to_os(); /* the grid itself failed: going back to it would go round for ever */
     back_after_error();
@@ -159,10 +160,10 @@ static void broken(void *a,err_t e){pcb=NULL; heard=get_absolute_time(); printf(
 static void resolved(const char *n,const ip_addr_t *i,void *a){if(i){ip=*i; found=1;}else found=-1;}
 static void start(void){ /* ask for everything from byte `got` on */
     hlen=0; body=0; acked=wr; heard=get_absolute_time();
-    if(!(pcb=altcp_tls_new(cfg,IPADDR_TYPE_V4)))end("TLS setup");
+    if(!(pcb=altcp_tls_new(cfg,IPADDR_TYPE_V4)))end("secure link failed");
     mbedtls_ssl_set_hostname(altcp_tls_context(pcb),host);
     altcp_recv(pcb,received); altcp_err(pcb,broken);
-    if(altcp_connect(pcb,&ip,443,connected))end("connect");
+    if(altcp_connect(pcb,&ip,443,connected))end("cannot connect");
 }
 static void split(void),lookup(void);
 static int join(const char *ssid,const char *pass,int ms,int started){ /* 0 = up. The first try after the start is the fast one */
@@ -232,9 +233,9 @@ static void split(void){ /* host and path of url */
 static void lookup(void){ /* the address of host */
     found=0;
     err_t e=dns_gethostbyname(host,&ip,resolved,NULL);
-    if(e==ERR_OK)found=1; else if(e!=ERR_INPROGRESS)end("name lookup");
+    if(e==ERR_OK)found=1; else if(e!=ERR_INPROGRESS)end("server name not found");
     absolute_time_t limit=make_timeout_time_ms(15000);
-    while(found!=1){idle(); loading_keys(); if(found<0||time_reached(limit))end("name lookup");}
+    while(found!=1){idle(); loading_keys(); if(found<0||time_reached(limit))end("server name not found");}
 }
 static void save_list(void){ /* what the grid shows again: "RET2", the page digit, the words, then the rows one page on */
     static unsigned char head[FLASH_PAGE_SIZE]; unsigned char *rows=ring+4096; const unsigned rowsize=LIST_CAP; /* the ring again: past the list */
@@ -720,7 +721,7 @@ void stream_open(void){
         for(int i=0;i<250&&!stdio_usb_connected();i++){ if(i==80&&!tud_mounted())break; sleep_ms(10); } /* no computer there after 0.8 s: nobody to wait for */
         sleep_ms(100);
     }
-    if(!pico_radio_on())end("radio");
+    if(!pico_radio_on())end("Wi-Fi radio failed");
     if(asks)grid_wait(0);
     keyboard_on(); if(!asks)status("JOINING WI-FI");
     int started=asks&&!wifi_fast_join(ssid,pass);
@@ -732,12 +733,12 @@ void stream_open(void){
         bad=join(ssid,pass,15000,started&&!i);
         if(bad)sleep_ms(1000);
     }
-    if(bad)end("Wi-Fi");
+    if(bad)end("Wi-Fi did not join");
     printf("wifi up in %u ms\n",(unsigned)(to_ms_since_boot(get_absolute_time())-join_from));
     cyw43_wifi_pm(&cyw43_state,is_music?CYW43_PERFORMANCE_PM:CYW43_NONE_PM); /* the radio sleeps between a song's few bytes */ status("FINDING VIDEO");
 
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
-    if(!cfg)end("TLS setup");
+    if(!cfg)end("secure link failed");
     int show=grid_only||(resolving==2&&watchdog_hw->scratch[3]!=GO_ON_MAGIC);
     if(!grid_only){
         lookup();

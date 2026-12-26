@@ -212,13 +212,14 @@ static void put_icon(uint16_t *o,int sy,int x0,int w,int x,int y,const uint8_t *
     if(sy<y||sy>=y+7*sc)return;
     for(int c=0;c<7;c++)if(bits[(sy-y)/sc]>>(6-c)&1)put_rect(o,sy,x0,w,x+c*sc,sy,sc,1,fg);
 }
-static int in_zone(int sy){ return sy>=(cover?LCD_H-64:LCD_H-32)||(!cover&&sy<30&&track_title[0]); }
+static int in_zone(int sy){ return sy>=(cover?LCD_H-64:LCD_H-32)||(!cover&&sy<(state==1?42:30)&&track_title[0]); }
 /* one screen row, pixels x0..x0+w-1: darkened under the controls, then the controls */
 static void __noinline overlay(uint16_t *o,int sy,int x0,int w){ /* in flash: RAM is what the decoder needs */
     if(!osd_on||!in_zone(sy))return;
     for(int i=0;i<w;i++)o[i]=__builtin_bswap16((uint16_t)((__builtin_bswap16(o[i])>>2)&0x39E7));
     if(cover){put_text(o,sy,x0,w,8,LCD_H-58,track_title,C_WHITE); put_text(o,sy,x0,w,8,LCD_H-46,track_by,C_GREY);}
-    else{put_text(o,sy,x0,w,8,6,track_title,C_WHITE); put_text(o,sy,x0,w,8,18,track_by,C_GREY);}
+    else{put_text(o,sy,x0,w,8,6,track_title,C_WHITE); put_text(o,sy,x0,w,8,18,track_by,C_GREY);
+        if(state==1)put_text(o,sy,x0,w,8,32,"space play   h l 10 s   j k 1 min",C_CYAN);}
     put_rect(o,sy,x0,w,8,LCD_H-26,LCD_W-16,3,C_TRACK); put_rect(o,sy,x0,w,8,LCD_H-26,bar_w,3,C_CYAN);
     put_text(o,sy,x0,w,8,LCD_H-13,now_text,C_WHITE); put_text(o,sy,x0,w,LCD_W-8-6*(int)strlen(len_text),LCD_H-13,len_text,C_GREY);
     put_icon(o,sy,x0,w,56,LCD_H-17,state==0?ic_play:state==1?ic_pause:ic_wait,2,C_CYAN);
@@ -398,7 +399,7 @@ static void clock_line(void){ /* once per picture: the controls hide when their 
     if(time_us_64()>osd_until){osd_on=0; dirty=1; return;}
     if(shown_ms()/1000!=lastsec)osd_update(shown_ms());
 }
-static const char *volume_line(int step){ static char b[40]; snprintf(b,sizeof b,"volume %d    - quieter   = louder",stream_volume(step)); return b; }
+static const char *volume_line(int step){ static char b[40]; snprintf(b,sizeof b,"volume %d    -/= change    space pause    h l jump",stream_volume(step)); return b; }
 static void leave_keys(int c){ /* the keys that end the player */
     if(c=='+')c='=';
     if(c=='q')back_to_os();
@@ -459,7 +460,7 @@ static const char *song_line(int s){
     if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)!=CYW43_LINK_UP&&(s==SONG_BUFFERING||s==SONG_LOADING))return "no network";
     if(s==SONG_CONNECTING){snprintf(b,sizeof b,"connecting to %.30s",sound_name()); return b;}
     if(s==SONG_GONE){snprintf(b,sizeof b,"%.20s is not there: switch it on, then space",sound_name()); return b;}
-    return s==SONG_LOADING?"loading":s==SONG_BUFFERING?"buffering":s==SONG_PAUSED?"paused":s==SONG_PLAYING?volume_line(0):"";
+    return s==SONG_LOADING?"loading":s==SONG_BUFFERING?"buffering":s==SONG_PAUSED?"paused    space plays":s==SONG_PLAYING?volume_line(0):"";
 }
 static void song_start(void){ /* core 1 from the song's first byte */
     want=0; parked=0; ended=0; fpos=0; is_song=0; segs=0; totalms=0; setlen=0;

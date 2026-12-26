@@ -322,14 +322,14 @@ static void cover(unsigned n){ /* the square middle of the video's picture, from
         os->blit((LCD_W-COVER)/2,4+y,COVER,1,(const uint8_t *)o);
     }
 }
-static void volume_say(void){ char b[54]; snprintf(b,sizeof b,"volume %d    - quieter   = louder",mode.volume*10); song_say(b); }
+static void volume_say(void){ char b[54]; snprintf(b,sizeof b,"volume %d    -/= change    space pause    h l jump",mode.volume*10); song_say(b); }
 static void say_state(int s){
     char b[54];
     if(os->wifi_state()!=PLAT_WIFI_UP&&(s==SONG_BUFFERING||s==SONG_LOADING))song_say("no network");
     else if(s==SONG_CONNECTING){snprintf(b,sizeof b,"connecting to %.30s",sound_name()); song_say(b);}
     else if(s==SONG_GONE){snprintf(b,sizeof b,"%.20s is not there: switch it on, then space",sound_name()); song_say(b);}
     else if(s==SONG_PLAYING)volume_say();
-    else song_say(s==SONG_LOADING?"loading":s==SONG_BUFFERING?"buffering":s==SONG_PAUSED?"paused":"");
+    else song_say(s==SONG_LOADING?"loading":s==SONG_BUFFERING?"buffering":s==SONG_PAUSED?"paused    space plays":"");
 }
 
 /* ---- the lists: what comes next ---- */

@@ -142,6 +142,11 @@ static const char *line_of(char *out,int w,const char *s){ /* up to w letters in
     if(n>w){k=w; while(k>w/2&&s[k]!=' ')k--; if(s[k]!=' ')k=w;}
     snprintf(out,w+1,"%.*s",k,s); s+=k; while(*s==' ')s++; return s;
 }
+static const char *fit(char *out,int w,const char *s){ /* all of s, or its first words and ".." */
+    if((int)strlen(s)<=w){snprintf(out,w+1,"%s",s); return out;}
+    int k=w-2; while(k>w/2&&s[k]!=' ')k--; if(s[k]!=' ')k=w-2;
+    snprintf(out,w+1,"%.*s..",k,s); return out;
+}
 static void frame_of(int i,int colour){
     int x=cell_x(i),y=cell_y(i);
     rect(x-2,y-1,PW+4,1,colour); rect(x-2,y+PH,PW+4,1,colour); rect(x-2,y,2,PH,colour); rect(x+PW,y,2,PH,colour);
@@ -162,23 +167,21 @@ static void cell_show(const char *rows,int i){ /* no rows: the empty shape of a 
     const char *rest=there?r.title:"";
     if(kept>>i&1)small_show(i);
     else{rect(x,y,PW,PH,rows&&!there?0:0x2104); if(there)number_of(i);}
-    for(int k=0;k<2;k++){rest=line_of(l,17,rest); snprintf(b,sizeof b,"%-17s",l); text(x,y+57+8*k,1,b,dimmed?C_DIM:C_GREY);}
+    for(int k=0;k<2;k++){ if(k)fit(l,17,rest); else rest=line_of(l,17,rest); snprintf(b,sizeof b,"%-17s",l); text(x,y+57+8*k,1,b,dimmed?C_DIM:C_GREY);}
     if(!rows){rect(x,y+59,PW-14,4,0x2104); rect(x,y+67,PW/2,4,0x2104);}
 }
-void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: its frame, and all of its words at the bottom */
-    row_t r; char a[54],b[54];
+void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: its frame, its words, and the keys */
+    row_t r; char a[54],b[54],c[54];
     if(old>=0)frame_of(old,0);
     if(!row_get(rows,sel,&r))return;
     frame_of(sel,C_CYAN);
-    line_of(a,53,r.title); snprintf(b,sizeof b,"%-53s",a); text(1,LCD_H-17,1,b,C_WHITE);
-    if(r.link[0]=='b'||!strncmp(r.link,"https://music",13)){ /* songs, albums, artists, playlists: more keys */
-        snprintf(b,sizeof b,"%-40.40s e/w queue %2d",r.title,page+1); text(1,LCD_H-17,1,b,C_WHITE);
-        snprintf(a,sizeof a,"%s%s%s",r.length[0]=='-'?"":r.length,r.length[0]=='-'?"":"  ",r.by);
-        snprintf(b,sizeof b,"%-20.20s sart kind  oi album/by  n/p b /q",a); text(1,LCD_H-8,1,b,C_GREY);
-        return;
-    }
-    snprintf(a,sizeof a,"%s  %s",r.length,r.by);
-    snprintf(b,sizeof b,"%-25.25s hjkl n/p %d / find q out",a,page+1); text(1,LCD_H-8,1,b,C_GREY);
+    int box=r.link[0]=='b',music=box||!strncmp(r.link,"https://music",13);
+    snprintf(a,sizeof a,"%s%s%s",r.length[0]=='-'?"":r.length,r.length[0]=='-'?"":"  ",r.by);
+    snprintf(b,sizeof b,"%-30.30s %-18.18s p%d",fit(c,30,r.title),fit((char[19]){0},18,a),page+1);
+    snprintf(c,sizeof c,"%-53s",b); text(1,LCD_H-17,1,c,C_WHITE);
+    /* songs, albums, artists, playlists have more keys than videos */
+    const char *keys=box?"Enter:open  sart:type  /:search  q:quit":music?"Enter:play e:queue sart:type oi:album /:search q:quit":"Enter:play  1-9:pick  n/p:page  /:search  q:quit";
+    snprintf(b,sizeof b,"%-53s",keys); text(1,LCD_H-8,1,b,C_GREY);
 }
 void grid_say(const char *s){ char b[54]; snprintf(b,sizeof b,"%-53.53s",s); text(1,LCD_H-8,1,b,C_CYAN); } /* until the next move */
 int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
@@ -252,10 +255,11 @@ void wait_say(const char *a,const char *b){ wait_line(BY+9,a); wait_line(BY+21,b
 void wait_box(void){
     load_end(); rect(BX,BY,104,48,C_GREY); rect(BX+1,BY+1,102,46,0); run_at(BX+8,BY+37,88); waiting=1;
 }
+static void way_out(void){ text(4,LCD_H-8,1,"Esc back   q quit",C_DIM); } /* while something loads */
 void grid_wait(const char *rows){ /* rows: the list that is saved, 0 = not known yet */
     load_end(); lcd_bar(0,1,0); kept=0; dimmed=1;
     for(int i=0;i<9;i++)cell_show(rows,i);
-    wait_box();
+    wait_box(); way_out();
 }
 void load_say(const char *t){ char b[24]; snprintf(b,sizeof b,"%-20.20s",t); text(8,TY+TH+12,1,b,C_GREY); }
 void load_start(const char *title,int cell){ /* at once: the picture chosen in the grid (cell), or a grey box */
@@ -263,7 +267,8 @@ void load_start(const char *title,int cell){ /* at once: the picture chosen in t
     has_thumb=cell>=0&&kept>>cell&1;
     if(has_thumb){grow(cell); rect(0,0,LCD_W,TY,0); rect(0,TY+TH,LCD_W,LCD_H-TY-TH,0);}
     else{lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104);}
-    plain(b,sizeof b,title,title+strlen(title)); line_of(c,53,b); text(1,8,1,c,C_WHITE);
+    plain(b,sizeof b,title,title+strlen(title)); fit(c,52,b); text(4,8,1,c,C_WHITE);
+    way_out();
     run_at(0,TY+TH,LCD_W); loading=1;
 }
 void load_step(int to){ /* how far the loading is, in pixels */

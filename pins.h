@@ -224,7 +224,7 @@ static int view(int at){
         int fit=got&&w*VH<=h*VW?w*VH/h:VW,widths[5],n=1,z=0,cx=500,cy=500;
         widths[0]=fit;
         for(int k=0;got&&k<4;k++){int t=k==0?VW:k==1?VW*3/2:k==2?w:w*3/2; if(t>widths[n-1]&&(k<3||w<600)&&t<=w*3/2)widths[n++]=t;}
-        if(!got){lcd_bar(0,1,0); text(4,LCD_H/2-10,2,"cannot show this one",0xFFFF);}
+        if(!got){lcd_bar(0,1,0); text(4,LCD_H/2-10,2,"cannot show this one",0xFFFF); text(4,LCD_H/2+16,1,"s back   a/; previous/next",0x8410);}
         int tx=v.vx,ty=v.vy,steps=0; uint32_t from=0;
         for(;;){
             cyw43_arch_poll();
@@ -267,16 +267,16 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
     static char words[sizeof query];
     pinning=1; net_name=ssid; net_pass=pass; strcpy(words,query+1);
     pins_wait(); status("JOINING WI-FI");
-    file=malloc(FILE_MAX); if(!file)pins_fail("memory"); /* before Wi-Fi breaks the memory into pieces */
-    if(!pico_radio_on())pins_fail("radio");
+    file=malloc(FILE_MAX); if(!file)pins_fail("out of memory"); /* before Wi-Fi breaks the memory into pieces */
+    if(!pico_radio_on())pins_fail("Wi-Fi radio failed");
     keyboard_on(); status("JOINING WI-FI");
     int started=!words[0]&&!wifi_fast_join(ssid,pass),bad=1;
     if(!words[0]){ ask_words(0); strcpy(words,query+1); pins_wait(); status("JOINING WI-FI"); }
     for(int i=0;i<4&&bad;i++){bad=join(ssid,pass,15000,started&&!i); if(bad)sleep_ms(1000);}
-    if(bad)pins_fail("Wi-Fi");
+    if(bad)pins_fail("Wi-Fi did not join");
     cyw43_wifi_pm(&cyw43_state,CYW43_NONE_PM);
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
-    if(!cfg)pins_fail("TLS setup");
+    if(!cfg)pins_fail("secure link failed");
     for(;;){
         status("SEARCHING");
         pin_search(words);
@@ -289,7 +289,7 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
             if(!drawn&&!asleep){ /* what came in beside the waiting box stays */
                 drawn=1; rect(cellx(1),celly(0)+CH,CW,2,0);
                 for(int i=0;i<6;i++)if(!(done>>i&1))rect(cellx(i),celly(i),CW,CH,i<n?0x2104:0);
-                char s[60]; snprintf(s,sizeof s,"%d/%d  hjkl f open  a/; page  / find  q out",page+1,(npins+5)/6);
+                char s[60]; snprintf(s,sizeof s,"page %d/%d  Enter open  a/; page  / search  q quit",page+1,(npins+5)/6);
                 text(4,LCD_H-9,1,s,0x8410); cell_frame(sel,0x07FF);
             }
             cyw43_arch_poll();
