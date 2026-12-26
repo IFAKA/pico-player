@@ -150,4 +150,7 @@ void ih264d_rep_mv_colz(dec_struct_t *ps_dec,
                         UWORD8 u1_ht,
                         UWORD8 u1_wd);
 
+
+/* one byte per macroblock: bits 0-3 "did not move" of the outer corner block of each quarter (direct_8x8_inference), 6-7 how it was cut */
+#define COLZ(p, i) ((p)[(i) >> 4] >> ((((i) >> 2) & 2) | (((i) >> 1) & 1)) & 1)
 #endif  /* _IH264D_MVPRED_H_ */

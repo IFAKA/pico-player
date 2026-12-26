@@ -449,7 +449,7 @@ WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
     }
 
     /*N MB deblocking*/
-    if(ps_dec->u4_nmb_deblk == 1)
+    if(ps_dec->u4_nmb_deblk == 1 && u4_end_of_row)
     {
 
         UWORD32 u4_cur_mb, u4_right_mb;
@@ -468,10 +468,14 @@ WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
 
         ps_cur_mb_info = ps_dec->ps_nmb_info + u4_mb_idx;
 
-        ps_dec->u4_deblk_mb_x = ps_cur_mb_info->u2_mbx;
+        ps_dec->u4_deblk_mb_x = 0;
         ps_dec->u4_deblk_mb_y = ps_cur_mb_info->u2_mby;
+        ps_dec->ps_cur_deblk_mb = ps_dec->ps_deblk_pic;
+        ps_tfr_cxt->pu1_mb_y = ps_dec->s_cur_pic.pu1_buf1 + ps_cur_mb_info->u2_mby * 16 * u4_wd_y;
+        ps_tfr_cxt->pu1_mb_u = ps_dec->s_cur_pic.pu1_buf2 + ps_cur_mb_info->u2_mby * 8 * u4_wd_uv;
+        ps_tfr_cxt->pu1_mb_v = ps_dec->s_cur_pic.pu1_buf3 + ps_cur_mb_info->u2_mby * 8 * u4_wd_uv;
 
-        for(j = u4_mb_idx; j < i; j++)
+        for(j = 0; j < ps_dec->u2_frm_wd_in_mbs; j++)
         {
 
             ih264d_deblock_mb_nonmbaff(ps_dec, ps_tfr_cxt,
@@ -480,7 +484,7 @@ WORD32 ih264d_decode_recon_tfr_nmb(dec_struct_t * ps_dec,
 
 
         }
-
+        memcpy(ps_dec->ps_deblk_pic - ps_dec->u2_frm_wd_in_mbs, ps_dec->ps_deblk_pic, ps_dec->u2_frm_wd_in_mbs * sizeof(deblk_mb_t));
 
 
     }

@@ -751,7 +751,7 @@ WORD32 ih264d_init_dec_mb_grp(dec_struct_t *ps_dec)
     dec_seq_params_t *ps_seq = ps_dec->ps_cur_sps;
     UWORD8 u1_frm = ps_seq->u1_frame_mbs_only_flag;
 
-    ps_dec->u4_recon_mb_grp = ps_dec->u2_frm_wd_in_mbs << ps_seq->u1_mb_aff_flag;
+    ps_dec->u4_recon_mb_grp = 4;
 
     ps_dec->u4_recon_mb_grp_pair = ps_dec->u4_recon_mb_grp >> 1;
 
@@ -1018,7 +1018,7 @@ WORD32 ih264d_get_next_display_field(dec_struct_t * ps_dec,
     ps_dec->i4_display_index  = DEFAULT_POC;
     if(pic_buf != NULL)
     {
-        ps_dec->pv_disp_sei_params = &pic_buf->s_sei_pic;
+        ps_dec->pv_disp_sei_params = ps_dec->ps_sei;
         pv_disp_op->e4_fld_type = 0;
         pv_disp_op->u4_disp_buf_id = i4_disp_buf_id;
 
@@ -2060,16 +2060,15 @@ WORD16 ih264d_allocate_dynamic_bufs(dec_struct_t * ps_dec)
     memset(ps_dec->ps_nbr_mb_row, 0, size);
 
     /* Allocate deblock MB info */
-    size = (u4_total_mbs + u4_wd_mbs) * sizeof(deblk_mb_t);
+    size = 2 * u4_wd_mbs * sizeof(deblk_mb_t);
 
     pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size);
     RETURN_IF((NULL == pv_buf), IV_FAIL);
-    ps_dec->ps_deblk_pic = pv_buf;
-
-    memset(ps_dec->ps_deblk_pic, 0, size);
+    memset(pv_buf, 0, size);
+    ps_dec->ps_deblk_pic = (deblk_mb_t *)pv_buf + u4_wd_mbs;
 
     /* Allocate frame level mb info */
-    size = sizeof(dec_mb_info_t) * u4_total_mbs;
+    size = sizeof(dec_mb_info_t) * ps_dec->u4_recon_mb_grp;
     pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size);
     RETURN_IF((NULL == pv_buf), IV_FAIL);
     ps_dec->ps_frm_mb_info = pv_buf;
@@ -2133,7 +2132,7 @@ WORD16 ih264d_allocate_dynamic_bufs(dec_struct_t * ps_dec)
                         !ps_dec->ps_cur_sps->u1_frame_mbs_only_flag :
                         ps_dec->ps_cur_sps->u1_num_ref_frames;
 
-        col_flag_buffer_size = ((ps_dec->u2_pic_wd * ps_dec->u2_pic_ht) >> 4);
+        col_flag_buffer_size = ((ps_dec->u2_pic_wd * ps_dec->u2_pic_ht) >> 8);
         mvpred_buffer_size = sizeof(mv_pred_t) * ps_dec->u2_pic_wd * 2; /* the row above and the current one */
 
         u4_num_bufs = u1_num_ref_frames + 1;
@@ -2438,7 +2437,7 @@ WORD32 ih264d_create_mv_bank(void *pv_dec,
     WORD32 size;
     void *pv_mem_ctxt = ps_dec->pv_mem_ctxt;
 
-    col_flag_buffer_size = ((ui_width * ui_height) >> 4);
+    col_flag_buffer_size = ((ui_width * ui_height) >> 8);
 
     ih264_buf_mgr_init((buf_mgr_t *)ps_dec->pv_mv_buf_mgr);
 

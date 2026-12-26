@@ -841,6 +841,8 @@ WORD32 ih264d_parse_sps(dec_struct_t *ps_dec, dec_bit_stream_t *ps_bitstrm)
         u4_temp = ih264d_uev(pu4_bitstrm_ofst, pu4_bitstrm_buf);
         if(u4_temp > 255)
             return ERROR_INV_SPS_PPS_T;
+        if(u4_temp > MAX_NUM_REF_FRAMES_OFFSET)
+            return ERROR_INV_SPS_PPS_T;
         ps_seq->u1_num_ref_frames_in_pic_order_cnt_cycle = u4_temp;
         COPYTHECONTEXT("SPS: num_ref_frames_in_pic_order_cnt_cycle",
                         ps_seq->u1_num_ref_frames_in_pic_order_cnt_cycle);

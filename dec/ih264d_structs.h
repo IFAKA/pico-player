@@ -197,7 +197,6 @@ typedef struct pic_buffer_t
     /* ! */
     UWORD32 u4_ts;
     UWORD8 u1_pic_struct;/* Refer to SEI table D-1 */
-    sei s_sei_pic;
 
 } pic_buffer_t;
 

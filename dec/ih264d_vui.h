@@ -50,9 +50,9 @@ typedef struct
     UWORD32 u4_cpb_cnt;
     UWORD8 u1_bit_rate_scale;
     UWORD8 u1_cpb_size_scale;
-    UWORD32 u4_bit_rate[32];
-    UWORD32 u4_cpb_size[32];
-    UWORD8 u1_cbr_flag[32];
+    UWORD32 u4_bit_rate[1];
+    UWORD32 u4_cpb_size[1];
+    UWORD8 u1_cbr_flag[1];
     UWORD8 u1_initial_cpb_removal_delay;
     UWORD8 u1_cpb_removal_delay_length;
     UWORD8 u1_dpb_output_delay_length;

@@ -67,30 +67,35 @@ static int record(const unsigned char *p,unsigned n){
     unsigned char l[2]={(unsigned char)(n>>8),(unsigned char)n};
     return put(l,2)&&put(p,n);
 }
-static int put_config(const unsigned char *p,unsigned n){ /* the body of an esds box: descriptors, the config is number 5 */
+static const unsigned char *find_config(const unsigned char *p,unsigned n,unsigned *size){ /* p: the body of an esds box: descriptors, the config is number 5 */
     unsigned i=4;
     while(i<n){
         unsigned tag=p[i++],len=0,c=0x80;
         for(int k=0;k<4&&c&0x80&&i<n;k++){c=p[i++]; len=len<<7|(c&127);}
         if(tag==3){ if(i+3>n)return 0; unsigned f=p[i+2]; i+=3+(f&0x80?2:0)+(f&0x20?2:0); if(f&0x40&&i<n)i+=1+p[i]; }
         else if(tag==4)i+=13;
-        else if(tag==5){ if(!len||len>64||len>n-i||!record(p+i,len))return 0; keep(); return 1; }
+        else if(tag==5){ if(!len||len>64||len>n-i)return 0; *size=len; return p+i; }
         else i+=len;
     }
     return 0;
 }
-/* the frames of one mdat, their sizes from the moof before it; false = the stream is broken or the reader stopped */
-static int aac_mdat(const unsigned char *moof,unsigned msize,unsigned size,unsigned char t[512]){
+static int put_config(const unsigned char *p,unsigned n){ unsigned len; p=find_config(p,n,&len); if(!p||!record(p,len))return 0; keep(); return 1; }
+struct aac_run {const unsigned char *size; unsigned step,fixed,count;}; /* the frames of a moof: where their sizes stand (0: all are `fixed`) */
+static int find_run(const unsigned char *moof,unsigned msize,struct aac_run *run){ /* all sizes are inside the moof */
     unsigned len,hlen,def=trex_size;
     const unsigned char *h=find_box(moof,msize,"tfhd",&hlen),*r=find_box(moof,msize,"trun",&len);
     if(h&&hlen>=8){ unsigned f=be32(h)&0xFFFFFF,at=8+(f&1?8:0)+(f&2?4:0)+(f&8?4:0); if(f&0x10&&at+4<=hlen)def=be32(h+at); }
     if(!r||len<8)return 0;
     unsigned f=be32(r)&0xFFFFFF,count=be32(r+4),at=8+(f&1?4:0)+(f&4?4:0);
     unsigned step=(f&0x100?4:0)+(f&0x200?4:0)+(f&0x400?4:0)+(f&0x800?4:0),skipped=f&0x100?4:0;
-    while(count--){
-        unsigned n=def;
-        if(f&0x200){ if(at+skipped+4>len)return 0; n=be32(r+at+skipped); }
-        at+=step;
+    if(f&0x200&&(at>len||count>(len-at)/step))return 0;
+    run->size=f&0x200?r+at+skipped:0; run->step=step; run->fixed=def; run->count=count; return 1;
+}
+/* the frames of one mdat, their sizes from the moof before it; false = the stream is broken or the reader stopped */
+static int aac_mdat(const unsigned char *moof,unsigned msize,unsigned size,unsigned char t[512]){
+    struct aac_run run; if(!find_run(moof,msize,&run))return 0;
+    for(unsigned i=0;i<run.count;i++){
+        unsigned n=run.size?be32(run.size+i*run.step):run.fixed;
         if(!n||n>8192||n>size)return 0;
         size-=n;
         unsigned char l[2]={(unsigned char)(n>>8),(unsigned char)n};

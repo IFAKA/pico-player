@@ -225,8 +225,7 @@ WORD32 ih264d_decode_spatial_direct(dec_struct_t * ps_dec,
     {
         WORD16 i2_mv_x, i2_mv_y, i2_mvX1, i2_mvY1;
         /* Most probable case */
-        u1_col_zero_flag = *(ps_col_pic->pu1_col_zero_flag
-                        + s_mvdirect.i4_mv_indices[0]);
+        u1_col_zero_flag = COLZ(ps_col_pic->pu1_col_zero_flag, s_mvdirect.i4_mv_indices[0]);
         u1_col_zero_flag = u1_col_zero_flag & 0x01;
 
         if(u1_zero_pred_cond_f || ((i1_ref_frame0 == 0) && (u1_col_zero_flag == 1)))
@@ -449,8 +448,7 @@ WORD32 ih264d_decode_spatial_direct(dec_struct_t * ps_dec,
             u2_mask = sub_mask_table[partition_size];
         }
 
-        u1_col_zero_flag = *(ps_col_pic->pu1_col_zero_flag
-                        + s_mvdirect.i4_mv_indices[i]);
+        u1_col_zero_flag = COLZ(ps_col_pic->pu1_col_zero_flag, s_mvdirect.i4_mv_indices[i]);
         u1_col_zero_flag = u1_col_zero_flag & 0x01;
 
         /*if(u1_col != u1_col_zero_flag)
@@ -1618,9 +1616,9 @@ void ih264d_one_to_one(dec_struct_t *ps_dec,
     UWORD8 *pu1_col_zero_flag_start, u1_col_mb_pred_mode, u1_num_blks, u1_sub_mb_num;
     UWORD8 u1_init_colzero_flag;
     UNUSED(ps_cur_mb_info);
-    pu1_col_zero_flag_start = ps_col_pic->pu1_col_zero_flag + u2_sub_mb_ofst;
-    u1_col_mb_pred_mode = pu1_col_zero_flag_start[ps_dec->u1_sub_mb_num];
-    u1_init_colzero_flag = u1_col_mb_pred_mode & 1;
+    pu1_col_zero_flag_start = ps_col_pic->pu1_col_zero_flag + (u2_sub_mb_ofst >> 4);
+    u1_col_mb_pred_mode = pu1_col_zero_flag_start[0];
+    u1_init_colzero_flag = COLZ(pu1_col_zero_flag_start, ps_dec->u1_sub_mb_num);
     u1_col_mb_pred_mode >>= 6;
     ps_direct->u1_vert_mv_scale = ONE_TO_ONE;
     ps_direct->u1_col_zeroflag_change = 0;
@@ -1648,7 +1646,7 @@ void ih264d_one_to_one(dec_struct_t *ps_dec,
             ps_direct->i4_mv_indices[1] = u2_sub_mb_ofst
                             + ps_direct->i1_submb_num[1];
             ps_direct->i1_partitionsize[1] = u1_col_mb_pred_mode;
-            if((pu1_col_zero_flag_start[u1_sub_mb_num] & 1) != u1_init_colzero_flag)
+            if(COLZ(pu1_col_zero_flag_start, u1_sub_mb_num) != u1_init_colzero_flag)
                 ps_direct->u1_col_zeroflag_change = 1;
             return;
         }
@@ -1712,7 +1710,7 @@ void ih264d_one_to_one(dec_struct_t *ps_dec,
                 i1_num_partitions++;
                 if(!uc_direct8x8inf)
                     u1_submb_col = u1_sub_mb_num;
-                if((pu1_col_zero_flag_start[u1_submb_col] & 1)
+                if(COLZ(pu1_col_zero_flag_start, u1_submb_col)
                                 != u1_init_colzero_flag)
                     ps_direct->u1_col_zeroflag_change = 1;
             }

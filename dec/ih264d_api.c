@@ -1802,7 +1802,7 @@ WORD32 ih264d_allocate_static_bufs(iv_obj_t **dec_hdl, void *pv_api_ip, void *pv
     ps_dec->pu1_ref_buff = ps_dec->pu1_ref_buff_base;
 
 
-    size = ((sizeof(WORD16)) * PRED_BUFFER_WIDTH
+    size = (PRED_BUFFER_WIDTH
                         * PRED_BUFFER_HEIGHT * 2);
     pv_buf = pf_aligned_alloc(pv_mem_ctxt, 128, size);
     RETURN_IF((NULL == pv_buf), IV_FAIL);

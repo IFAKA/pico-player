@@ -20,6 +20,13 @@ struct song {
 static struct song *song;
 static int song_wait(void);
 
+/* one AAC frame to 1024 samples left and right; a bad one is silence. 0 = too many of those */
+static int sound_frame(struct aac *a,const unsigned char *in,unsigned n,short *pcm,int *bad){
+    int r=aac_frame(a,in,(int)n,pcm);
+    if(r<0){ memset(pcm,0,4096); return ++*bad<=SONG_BAD_MAX; }
+    *bad=0; if(r==1)for(int i=1023;i>=0;i--)pcm[2*i]=pcm[2*i+1]=pcm[i];
+    return 1;
+}
 static void song_jump(uint32_t ms,uint32_t now){ /* a start or a seek: core 1 is not inside song_keep, the speaker was dropped */
     song->have=0; song->written=0; song->base_ms=ms; song->heard=0; song->moved=now;
 }
@@ -38,9 +45,7 @@ static void song_keep(void){ /* a record is complete: first the config, then one
         if(aac_open(&song->aac,song->rec+2,(int)n-2)||song->aac.rate_index!=4)song->broken=1; else song->open=1;
         return;
     }
-    int r=aac_frame(&song->aac,song->rec+2,(int)n-2,song->pcm);
-    if(r<0){ memset(song->pcm,0,sizeof song->pcm); if(++song->bad>SONG_BAD_MAX)song->broken=1; }
-    else{ song->bad=0; if(r==1)for(int i=1023;i>=0;i--)song->pcm[2*i]=song->pcm[2*i+1]=song->pcm[i]; }
+    if(!sound_frame(&song->aac,song->rec+2,n-2,song->pcm,&song->bad))song->broken=1;
     while(sound_room()<1024) if(!song_wait())return;
     sound_write(song->pcm,1024); song->written+=1024;
 }

@@ -74,7 +74,7 @@
 /** Maximum number of reference pics */
 #define MAX_REF_BUFS    8 /* frames only: no field pictures on the Pico; the RAM holds about 4 pictures */
 #define PICO_PIC_BUFS   8 /* pictures kept at once; the RAM holds about 4 at 144p */
-#define MAX_DISP_BUFS_NEW 64
+#define MAX_DISP_BUFS_NEW 8
 #define MAX_FRAMES              8
 
 #define INVALID_FRAME_NUM       0x0fffffff
@@ -542,7 +542,7 @@ enum
 
 /** Maximum number of Slice groups */
 #define MAX_NUM_SLICE_GROUPS 8
-#define MAX_NUM_REF_FRAMES_OFFSET 255
+#define MAX_NUM_REF_FRAMES_OFFSET 8
 
 /** Deblocking modes for a slice */
 #define SLICE_BOUNDARY_DBLK_DISABLED  2

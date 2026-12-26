@@ -1112,7 +1112,7 @@ void ih264d_motion_compensate_mp(dec_struct_t * ps_dec, dec_mb_info_t *ps_cur_mb
 
     pi16_intm = ps_dec->pi2_pred1;
     puc_pred0 = (UWORD8 *)pi16_intm;
-    puc_pred1 = puc_pred0 + PRED_BUFFER_WIDTH * PRED_BUFFER_HEIGHT * sizeof(WORD16);
+    puc_pred1 = puc_pred0 + PRED_BUFFER_WIDTH * PRED_BUFFER_HEIGHT;
 
     for(u2_num_pels = 0; u2_num_pels < 256;)
     {

@@ -81,13 +81,13 @@ WORD32 ih264d_parse_hrd_parametres(hrd_t *ps_hrd,
 
     for(u1_index = 0; u1_index < (UWORD8)ps_hrd->u4_cpb_cnt; u1_index++)
     {
-        ps_hrd->u4_bit_rate[u1_index] = 1
+        ps_hrd->u4_bit_rate[0] = 1
                         + ih264d_uev(pu4_bitstrm_ofst,
                                      pu4_bitstrm_buf);
-        ps_hrd->u4_cpb_size[u1_index] = 1
+        ps_hrd->u4_cpb_size[0] = 1
                         + ih264d_uev(pu4_bitstrm_ofst,
                                      pu4_bitstrm_buf);
-        ps_hrd->u1_cbr_flag[u1_index] = ih264d_get_bits_h264(ps_bitstrm, 1);
+        ps_hrd->u1_cbr_flag[0] = ih264d_get_bits_h264(ps_bitstrm, 1);
     }
 
     ps_hrd->u1_initial_cpb_removal_delay = 1

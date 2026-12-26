@@ -1175,19 +1175,29 @@ void ih264d_rep_mv_colz(dec_struct_t *ps_dec,
 {
 
     UWORD8 k, m;
-    UWORD8 *pu1_colz = ps_dec->pu1_col_zero_flag + ps_dec->i4_submb_ofst
-                    + u4_sub_mb_num;
+    UWORD8 *pu1_colz = ps_dec->pu1_col_zero_flag + (ps_dec->i4_submb_ofst >> 4), c = *pu1_colz;
+    UWORD32 b = u4_sub_mb_num;
 
     for(k = 0; k < u1_ht; k++)
     {
         for(m = 0; m < u1_wd; m++)
         {
             *(ps_mv_pred_dst + m) = *(ps_mv_pred_src);
-            *(pu1_colz + m) = u1_colz;
+            {
+                UWORD32 n = b + m;
+                if(!n)
+                    c = (c & 0x3f) | (u1_colz & 0xc0);
+                if(0x9009 >> n & 1)
+                {
+                    UWORD8 bit = 1 << ((n >> 2 & 2) | (n >> 1 & 1));
+                    c = u1_colz & 1 ? c | bit : c & ~bit;
+                }
+            }
 
         }
-        pu1_colz += SUB_BLK_WIDTH;
+        b += SUB_BLK_WIDTH;
         ps_mv_pred_dst += SUB_BLK_WIDTH;
     }
+    *pu1_colz = c;
 }
 

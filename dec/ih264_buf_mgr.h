@@ -41,7 +41,7 @@
 /*****************************************************************************/
 /* Constant Macros                                                           */
 /*****************************************************************************/
-#define BUF_MGR_MAX_CNT 64
+#define BUF_MGR_MAX_CNT 8
 
 /** Flag for current encoding decoder */
 #define BUF_MGR_CODEC        (1 << 1)

@@ -1486,7 +1486,7 @@ void ih264d_transfer_mb_group_data(dec_struct_t * ps_dec,
 
     if(ps_dec->u1_separate_parse == 0)
     {
-        ps_dec->ps_deblk_mbn += u4_num_mbs;
+        ps_dec->ps_deblk_mbn = u4_end_of_row ? ps_dec->ps_deblk_pic : ps_dec->ps_deblk_mbn + u4_num_mbs;
     }
 
 }

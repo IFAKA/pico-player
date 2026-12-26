@@ -579,7 +579,7 @@ WORD32 ih264d_delete_st_node_or_make_lt(dpb_manager_t *ps_dpb_mgr,
             UWORD8 *pu1_src = ps_unmark_node->ps_pic_buf->pu1_col_zero_flag;
 
             WORD32 i4_size = ((ps_dpb_mgr->u2_pic_wd
-                            * ps_dpb_mgr->u2_pic_ht) >> 4);
+                            * ps_dpb_mgr->u2_pic_ht) >> 8);
             /* memset the colocated zero u4_flag buffer */
             memset(pu1_src, 0, i4_size);
         }

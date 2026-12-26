@@ -467,7 +467,7 @@ WORD32 ih264d_start_of_pic(dec_struct_t *ps_dec,
             ps_dec->ps_sei->s_sei_fgc_params.i4_poc = i4_poc;
             ps_dec->ps_sei->s_sei_fgc_params.u4_idr_pic_id = ps_cur_slice->u4_idr_pic_id;
         }
-        memcpy(&ps_cur_pic->s_sei_pic, ps_dec->ps_sei, sizeof(sei));
+        ;
 
         ps_cur_pic->u1_mv_buf_id = cur_mv_buf_id;
         ps_dec->as_buf_id_info_map[cur_pic_buf_id].mv_buf_id = cur_mv_buf_id;
@@ -1795,7 +1795,7 @@ WORD32 ih264d_parse_decode_slice(UWORD8 u1_is_idr_slice,
                 else
                 {
                         ps_dec->ps_deblk_mbn = ps_dec->ps_deblk_pic
-                                        + (u2_first_mb_in_slice << u1_mb_aff);
+                                        + u2_mb_x;
                 }
 
                 ps_dec->u4_cur_mb_addr = (u2_first_mb_in_slice << u1_mb_aff);
