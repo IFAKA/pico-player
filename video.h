@@ -303,8 +303,8 @@ static int watch(void){
         st.skip+=skip;
         if(frozen||(!skip&&(!cover||dirty))){unsigned from=os->millis(); show(); st.shown++; st.show_ms+=os->millis()-from;}
         if(film&&os->millis()-st.at>=5000u){ /* to the computer: USB, kept by PICOOS_LOG */
-            char b[300]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u free %u recv %u empty %u late %u stops %u still %u starve %u frame %u pics %u pool %u asc %x\r\n",
-                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr),st.slept,st.recv_ms,st.empty_ms,st.late,st.stops,st.still_ms,st.starve_ms,(unsigned)frame_us,(unsigned)(seen-st.pics),(unsigned)pool_left,film_asc); st.pics=0;
+            char b[300]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u free %u recv %u empty %u late %u stops %u still %u starve %u frame %u pics %u pool %u\r\n",
+                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr),st.slept,st.recv_ms,st.empty_ms,st.late,st.stops,st.still_ms,st.starve_ms,(unsigned)frame_us,(unsigned)(seen-st.pics),(unsigned)pool_left); st.pics=0;
             tell(b); unsigned asked_at=st.asked_at,still_at=st.still_at; memset(&st,0,sizeof st); st.at=os->millis(); st.asked_at=asked_at; st.still_at=still_at; st.pics=seen; /* one may be on its way */
         } /* a cover does not move: only when the clock or the controls change */
         if(dirty){paint_sides(); dirty=0;}
@@ -326,24 +326,21 @@ static void video_words(void){ /* this video's words and the next one's link, fr
 }
 /* /player once for both addresses. url: the picture's; `two` if the sound's is on the same server. 0 = no picture */
 static int resolve_both(void){
-    ytp_itag2=small_sound&&os->sound_aac(0,0)!=1?139:140; /* `bt aac on` sends 140, `lo` 139 */ ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
-    {char b[64]; snprintf(b,sizeof b,"\r\nstats: pick asked %d got %u saw %u both %d\r\n",small_sound&&os->sound_aac(0,0)!=1?139:140,ytp_kept==160?yp.itag:ytp_kept,ytp_saw,both); tell(b);}
+    ytp_itag2=small_sound&&!os->sound_aac(0,0)?139:140; /* AAC as it is: the headphones take only 140 */ ytp_keep=(char *)nal; int both=resolve_ask(160); ytp_itag2=0;
+    {char b[64]; snprintf(b,sizeof b,"\r\nstats: pick asked %d got %u saw %u both %d\r\n",small_sound&&!os->sound_aac(0,0)?139:140,ytp_kept==160?yp.itag:ytp_kept,ytp_saw,both); tell(b);}
     if(!both){ if(act||ytp_kept!=160)return 0; strcpy(url,ytp_keep); return split(); }
     char *picture_at=ytp_kept==160?ytp_keep:url,*sound_at=ytp_kept==160?url:ytp_keep;
     const char *a=strchr(picture_at+8,'/'),*b=strchr(sound_at+8,'/');
     if(a&&b&&a-picture_at==b-sound_at&&!memcmp(picture_at,sound_at,(size_t)(a-picture_at))&&strlen(b)<sizeof film_mem->path){
-        strcpy(film_mem->path,b); two=1;
+        char *path=film_raw()?raw_path():film_mem->path;
+        strcpy(path,b); two=1;
         memset(tk,0,sizeof tk);
         tk[0]=(struct track){.ring=vring,.size=VIDEO_RING,.rd=&rd,.wr=&wr};
-        tk[1]=(struct track){.path=film_mem->path,.ring=film_mem->ring,.size=sizeof film_mem->ring,.rd=&srd,.wr=&swr};
-        /* MEASURING: every piece costs a round trip, and 16 KB/s of sound in 4 KB pieces does not come. Sent as it is,
-         * the decoder's numbers (16 KB of spec and over) stand idle: the ring goes there, and the pieces are bigger */
+        tk[1]=(struct track){.path=path,.ring=film_mem->ring,.size=sizeof film_mem->ring,.rd=&srd,.wr=&swr};
         sound_least=PIECE;
-        if(os->sound_aac(0,0)){
-            _Static_assert(sizeof film_mem->aac.spec+sizeof film_mem->aac.over==16384,"the ring's size is a power of two");
-            if(os->sound_aac(0,0)==2){ /* small sound: its 8 KB of `ring` are 1.3 s, so the picture's download gets the 16 KB */
-                tk[0].ring=(unsigned char *)film_mem->aac.spec; tk[0].size=16384; ring=tk[0].ring; ring_size=16384;
-            }else{ tk[1].ring=(unsigned char *)film_mem->aac.spec; tk[1].size=16384; sound_least=2*PIECE; }
+        if(film_raw()){ /* film.h: the block laid out for AAC as it is */
+            tk[0].ring=raw_part(film_mem,0); tk[0].size=RAW_PICTURE; ring=tk[0].ring; ring_size=RAW_PICTURE;
+            tk[1].ring=raw_part(film_mem,RAW_PICTURE); tk[1].size=RAW_SOUND; sound_least=2*PIECE;
         }
     }
     if(picture_at!=url)strcpy(url,picture_at);
