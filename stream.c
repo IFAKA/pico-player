@@ -473,6 +473,9 @@ static void film_check(void){ /* headphones paired? then the video's sound is as
     sound_start(speaker,size);
     if(sound_state()==SOUND_NONE){sound_stop(); film_free(); return;} /* none paired; sound_stop() lets go of the memory */
     film=1; ytp_itag2=140; stream_volume(0);
+    /* The call gets through while Wi-Fi is quiet, hardly once the video is coming in: wait for the answer (15 s at most) */
+    if(sound_state()==SOUND_LOOKING)status("CALLING HEADPHONES");
+    while(sound_state()==SOUND_LOOKING){watchdog_update(); check_quit(); sound_poll(); sleep_ms(2);}
 }
 static void resolve(void){ /* ask /player for the url of the video (it replaces url, then host and path point into it), or /search for a page of the list */
     status(resolving==1?"ASKING YOUTUBE":"SEARCHING"); if(resolving==1)ytp_reset(); start();
