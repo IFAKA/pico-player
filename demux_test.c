@@ -2,7 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static int get(void *d,unsigned n){return fread(d,1,n,stdin)==n;}
+static unsigned fpos; /* how far the file has been read */
+static int get(void *d,unsigned n){fpos+=n; return fread(d,1,n,stdin)==n;}
 static int put(const void *s,unsigned n){return fwrite(s,1,n,stdout)==n;}
 static void keep(void){}
 #include "demux.h"

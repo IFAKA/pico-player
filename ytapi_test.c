@@ -1,4 +1,4 @@
-/* Mac check: cc -Wall -Wextra -fsanitize=address,undefined ytplayer_test.c -o /tmp/y && /tmp/y [player.json]
+/* Mac check: cc -Wall -Wextra -fsanitize=address,undefined ytapi_test.c -o /tmp/y && /tmp/y [player.json]
  * With a file (the real answer of /player) it prints the url found for itag 160, else only the built-in cases run. */
 #include <stdio.h>
 #include <stdlib.h>
