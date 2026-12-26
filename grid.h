@@ -1,14 +1,11 @@
 /* The pictures of the video search: a 3x3 grid to choose from, and the loading screen of the one chosen (its title
  * and a bar that never stops). Part of play.c. The JPEG reader takes only what i.ytimg.com sends
  * (baseline, up to 120x90; 4:2:0 as YouTube's, or 4:4:4 as the covers'). All its memory is pictures[], which the video decoder is not using yet. */
-#pragma GCC push_options
-#pragma GCC optimize ("Os") /* the player's slot in flash is nearly full */
 #include <stddef.h>
 #include "ui.h"
 /* The bar (picoos's DESIGN.md): 53 letters, what is going on at the left, `key word` pairs at the right. */
 #define BAR (LCD_H-9)
-#define PLAYER_KEYS "n next  / search  b back  q quit"
-static void __attribute__((unused)) bar_line(char out[54],const char *left,const char *keys){
+static void bar_line(char out[54],const char *left,const char *keys){
     int room=53-(*keys?(int)strlen(keys)+2:0); if(room<0)room=0;
     snprintf(out,54,"%-*.*s%s%s",room,room,left,*keys?"  ":"",keys);
 }
@@ -17,7 +14,7 @@ void bar(const char *left,const char *keys){
     rect(0,BAR,LCD_W,1,UI_INK); rect(0,BAR+1,1,8,UI_INK); rect(319,BAR+1,LCD_W-319,8,UI_INK);
     text(1,BAR+1,1,b,UI_PAPER);
 }
-static void __attribute__((unused)) play_bar(char out[54],const char *now,const char *len,const char *msg,const char *keys){
+static void play_bar(char out[54],const char *now,const char *len,const char *msg,const char *keys){
     char l[54];
     if(strlen(msg)>11){ snprintf(l,54,"%s",msg); if(strlen(msg)+2+strlen(keys)>53)keys="b back  q quit"; }
     else snprintf(l,54,"%s%s%s  %s",now,*len?"/":"",len,msg);
@@ -212,11 +209,6 @@ int grid_draw(const char *rows,int page){ /* everything but the pictures: it can
     if(!dimmed)grid_mark(rows,-1,0,page);
     return n;
 }
-void grid_wake(const char *rows,int page){ /* it can be used now */
-    load_end(); dimmed=0; frame_of(4,0);
-    for(int i=0;i<9;i++)cell_show(rows,i);
-    grid_mark(rows,-1,0,page);
-}
 void grid_pic(int i,const unsigned char *jpg,unsigned n){
     if(!thumb_read(jpg,n))return;
     /* a 4:3 picture holds the 16:9 one between two black bars */
@@ -231,9 +223,9 @@ void grid_pic(int i,const unsigned char *jpg,unsigned n){
 static void grow(int i){
     uint16_t *out=(uint16_t*)line[0];
     int ox=cell_x(i),oy=cell_y(i),ow=PW,oh=PH;
-    uint32_t from=time_us_32(); int t;
+    unsigned from=os->millis(); int t;
     do{
-        t=(int)((time_us_32()-from)/1000); if(t>250)t=250;
+        t=(int)(os->millis()-from); if(t>250)t=250;
         int k=256-(250-t)*(250-t)*256/62500; /* fast, then settling */
         int x=cell_x(i)*(256-k)/256,y=(cell_y(i)*(256-k)+TY*k)/256,w=PW+(TW-PW)*k/256,h=PH+(TH-PH)*k/256;
         for(int r=0;r<h;r++){
@@ -250,22 +242,23 @@ static void grow(int i){
     }while(t<250);
 }
 /* ---- the loading screen ---- */
-/* The bar: red up to where the loading is, and a white piece that never stops running along it. A timer moves it, so it
- * goes on while the Pico is busy with a handshake. It draws only when nothing else is drawing (lcd_busy). */
+/* The bar: red up to where the loading is, and a white piece that never stops running along it. The waiting loops move
+ * it (animate). */
 #define GLINT 32
-static int bar_fill,glint,run_x,run_y,run_w=LCD_W; static repeating_timer_t anim; static int animating;
+static int bar_fill,glint,run_x,run_y,run_w=LCD_W,animating;
 static void piece(int x,int w,int colour){
     uint8_t out[8*3*2]; for(int i=0;i<w*3;i++){out[2*i]=colour>>8; out[2*i+1]=colour;}
     lcd_blit(run_x+x,run_y,w,3,out);
 }
-static bool move(repeating_timer_t *t){
-    if(lcd_busy)return true;
+static void animate(void){
+    static unsigned last;
+    if(!animating||os->millis()-last<30)return;
+    last=os->millis();
     int tail=(glint+run_w-GLINT)%run_w; piece(glint,8,UI_PAPER); piece(tail,8,tail<bar_fill?UI_INK:UI_GREY);
-    glint=(glint+8)%run_w; return true;
+    glint=(glint+8)%run_w;
 }
-int loading_screen(void){return loading;}
-void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0; waiting=0;}
-static void run_at(int x,int y,int w){ rect(x,y,w,3,UI_GREY); run_x=x; run_y=y; run_w=w; bar_fill=glint=0; animating=add_repeating_timer_ms(-30,move,0,&anim); }
+static void load_end(void){animating=loading=waiting=0;}
+static void run_at(int x,int y,int w){ rect(x,y,w,3,UI_GREY); run_x=x; run_y=y; run_w=w; bar_fill=glint=0; animating=1; }
 /* The waiting box: the list or grid is drawn at once, empty and grey, and this says what it waits for. It is as wide as
  * the middle column, so the pictures of the other two can come in beside it. status() writes in it. */
 #define BX (LCD_W/2-52)
@@ -295,4 +288,3 @@ void load_start(const char *title,int cell){ /* at once: the picture chosen in t
 void load_step(int to){ /* how far the loading is, in pixels */
     bar_fill=to; for(int x=0;x<to;x+=8)piece(x,to-x<8?to-x:8,UI_INK);
 }
-#pragma GCC pop_options

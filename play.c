@@ -1,199 +1,307 @@
-/* Pico only: core 1 decodes H.264 as it arrives, core 0 fetches it, turns it into colour pixels and feeds the screen by DMA. */
+/* `play`: YouTube videos, YouTube Music songs and Pinterest pictures, one app inside picoos (its core.h), so Wi-Fi, keyboard and
+ * headphones stay connected: `play`, `yt`, `music` and `pins` all start it, and the browser for a video link. Everything goes
+ * through struct core: no SDK. It stands in the player's slot of flash, and its memory starts below the other apps'
+ * (picoos's Makefile: RAM_AT). play.c: the screen, keys, network, search box and grid; video.h; music.h (songs on the
+ * headphones); pins.h. video_test.py, music_test.py and pins in the first run all of it on the Mac. */
+#include <ctype.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdint.h>
-#include <malloc.h>
-#include "pico/stdlib.h"
-#include "pico/multicore.h"
-#include "hardware/clocks.h"
-#include "hardware/vreg.h"
-#include "hardware/spi.h"
-#include "hardware/dma.h"
-#include "hardware/sync.h"
-#include "pico/mutex.h"
+#include <string.h>
+#include <strings.h>
+
+#include "core.h"
+#include "plat.h"
+#include "box.h"
+#include "sound.h"
 #include "ih264_typedefs.h"
 #include "iv.h"
 #include "ivd.h"
 #include "ih264d.h"
-#include "lcd.h"
-#include "picoapp.h"
-#include <string.h>
-#include "store.h"
-#include "bt_pico.h" /* picoos's */
-#include "sound.h"
-#include "plat.h"
-#include "box.h"
-#include "pico/stdio_usb.h"
-#include "pico/cyw43_arch.h"
-extern volatile int want;
-static int can_return; /* there is a list to show again */
-static void back_to_list(void);
-#include "hardware/watchdog.h"
-static void back_to_list(void){stream_grid(); back_to_os();}
+#ifdef __arm__
+#define barrier() __asm volatile("dmb":::"memory")
+#define wake() __asm volatile("sev")
+#define doze() __asm volatile("wfe")
+#else /* the Mac test: core 1 is a thread */
+void host_doze(void);
+#define barrier() __sync_synchronize()
+#define wake() ((void)0)
+#define doze() host_doze()
+#endif
 
-#define CS 17
-#define SCK 18
-#define MOSI 19
-#define DC 20
-#define RST 21
-#define BL 22
-void lcd_io_sleep(int ms){sleep_ms(ms);}
-void lcd_io_reset(void){gpio_put(RST,1);sleep_ms(10);gpio_put(RST,0);sleep_ms(20);gpio_put(RST,1);sleep_ms(150);}
-void lcd_io_cmd(uint8_t cmd,const uint8_t *d,size_t n){
-    gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&cmd,1);gpio_put(DC,1);
-    if(n)spi_write_blocking(spi0,d,n);
-    gpio_put(CS,1);
-}
+static const struct core *os;
 
-/* Decoded pictures wait here for the screen, in the order shown, inside the decoder's own picture buffers (no copies). */
-typedef struct{const uint8_t *y,*uv; int ys,uvs,w,h; unsigned due;} pic_t;
-static pic_t q[4]; static volatile unsigned qr,qw; /* core 0 reads, core 1 writes */
-static volatile int srow; /* rows of q[qr] the screen has taken */
-static const uint8_t *fy,*fuv; static int fys,fuvs,fw,fh; static unsigned fdue; /* the one on the screen */
-static uint32_t guard_us; /* waited for the screen */
-static void push(const pic_t *p){
-    uint32_t a=time_us_32(); while(qw-qr==4&&!want)__wfe(); guard_us+=time_us_32()-a;
-    if(want)return;
-    q[qw&3]=*p; __dmb(); qw++; __sev();
+#define LCD_W 320
+#define LCD_H 240
+#define PICTURES 221184       /* the decoder's pictures; before that, grid.h's */
+#define NAL_MAX 18432         /* the biggest compressed picture seen at 144p is 16350 */
+#define ARENA (52*1024)       /* the decoder's other memory: what the borrowed memory does not hold */
+#define THUMBS (132*1024)     /* grid.h's pictures; while a song plays, the song decoder's memory sits over the grid's */
+#define SPEAKER (48*1024)     /* what waits for the headphones */
+#define SONG_RING 24576u      /* a song's bytes, and the rows of a list */
+#define VIDEO_RING 8192u      /* a video's bytes not decoded yet; the network holds the rest */
+#define LIST_CAP 3840
+#define ALL_CAP (12*1024-512) /* a whole album or playlist */
+/* The big memory, once. A run is videos, songs or pins and never changes: nothing of another kind is live in it, core 1 runs
+ * only for videos, and only songs hand a piece of it (speaker) to picoos, which lets go of it when the app ends. */
+static union {
+    struct { unsigned char pictures[PICTURES],arena[ARENA],nal[NAL_MAX+8]; } v; /* video: the decoder's */
+    struct { unsigned char thumbs[THUMBS],speaker[SPEAKER],ring[SONG_RING],box[8192]; char all[ALL_CAP],queue[LIST_CAP];
+        char long_request[4096],resume[64],queued_row[200],all_query[100],album_ref[48]; } m; /* songs */
+} mem __attribute__((aligned(128)));
+_Static_assert(sizeof mem==sizeof mem.v,"songs need more than videos leave");
+#define pictures mem.v.pictures
+#define spare mem.v.arena
+#define nal mem.v.nal
+#define queue mem.m.queue
+static uint32_t stack1[2048];
+static int songs; /* this run: music on the headphones */
+
+/* ---- the screen ---- */
+#include "ui.h"
+static uint16_t line[2][LCD_W*2];
+static void lcd_blit(int x,int y,int w,int h,const uint8_t *px){os->blit(x,y,w,h,px);}
+static void rect(int x,int y,int w,int h,int colour){
+    static uint8_t buf[LCD_W*2*2];
+    if(w<=0||h<=0)return;
+    for(int i=0;i<w*(h<2?h:2);i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
+    for(int r=0;r<h;r+=2)os->blit(x,y+r,w,h-r<2?h-r:2,buf);
 }
-/* The decoder is about to write macroblock row `row` of the picture at `base`. If that memory still has a picture to
-   show, it stays behind the screen: this saves a fifth picture buffer (55 KB) and nothing tears. */
-void app_row(const uint8_t *base,int row){
-    uint32_t a=time_us_32();
-    for(unsigned i=qr;i!=qw&&!want;){
-        if((unsigned)(q[i&3].y-base)>=16||(i==qr&&srow>=(row+1)*16)){i++; continue;}
-        __wfe(); if((int)(qr-i)>0)i=qr;
+static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
+    static uint8_t px[6*2*8*2*2];
+    for(;*t&&x+6*sc<=LCD_W;x+=6*sc){
+        int w=6*sc,h=8*sc,n=0; const uint8_t *g=letter(&t);
+        for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:fg?0:255; px[n++]=on?fg&255:fg?0:255;}
+        os->blit(x,y,w,h,px);
     }
-    guard_us+=time_us_32()-a;
 }
-/* One lock around every heap call. The SDK locks malloc, calloc, realloc and free only, and the C library's own lock is
-   empty: the decoder's memalign (core 1) could cut the heap while core 0 took memory for the network. */
-auto_init_recursive_mutex(heap_lock);
-void __malloc_lock(struct _reent *r){(void)r; recursive_mutex_enter_blocking(&heap_lock);}
-void __malloc_unlock(struct _reent *r){(void)r; recursive_mutex_exit(&heap_lock);}
-/* The decoder's pictures (up to four 256x144) are one 216 KB block. It is set aside here, because by the time
-   the decoder asks, Wi-Fi and TLS have left the free memory in pieces. */
-unsigned char pictures[PICTURES] __attribute__((aligned(128)));
-static void *al(void *c,WORD32 a,WORD32 n){
-    if(a==256&&n<=PICTURES)return pictures; /* the decoder's pictures, whatever their number (2 for 1 reference frame, up to 4) */
-    void *p=memalign(16,n);
-    if(!p){struct mallinfo mi=mallinfo(); printf("video failed: out of memory (%d bytes asked, %d free in pieces)\n",(int)n,mi.fordblks); sleep_ms(8000); back_after_error();}
-    return p;
+static void lcd_bar(int done,int total,int colour){ /* a line at the bottom; colour 0 = clear the screen */
+    int w=colour?(int)((long long)done*LCD_W/total):LCD_W,y=colour?LCD_H-14:0,h=colour?4:LCD_H;
+    rect(0,y,w,h,colour);
 }
-static void fr(void *c,void *p){if(p!=pictures)free(p);}
-static volatile unsigned errs;
-/* What the heap ever held, of all the RAM it may hold: the number that says whether the player fits inside picoos. */
-static void ram_say(void){
-    extern unsigned long __malloc_max_sbrked_mem; extern char __end__[],__HeapLimit[];
-    printf("ram: heap peak %lu of %u\n",__malloc_max_sbrked_mem,(unsigned)(__HeapLimit-__end__));
+#include "grid.h"
+
+static char query[100]; static int is_music;
+static void trouble(const char *why){ /* the reason stays for 3 s */
+#ifdef HOSTLOG
+    fprintf(stderr,"trouble %s\n",why);
+#endif
+    char b[54]; snprintf(b,sizeof b,"%s: %s",query[0]==3?"pins":songs||is_music?"music":"yt",why); load_end(); lcd_bar(0,1,0); bar(b,"");
+    os->sleep(3000);
 }
-static unsigned fpos; /* how far the file has been read */
-static int get(void *p,unsigned n){fpos+=n; return stream_get(p,n);}
-static int put(const void *p,unsigned n);
-static void keep(void);
-static int song_put(const void *p,unsigned n); static void song_keep(void);
-#include "demux.h"
-#include "song.h"
-static unsigned seen; /* pictures so far, in the order shown */ static volatile int lag; /* us the last picture was shown after its time */
-static int isb; static pic_t held; /* a B picture (nothing is built from it) shows at once; the others after the B's that follow them */
-int app_frame(const UWORD8 *y,const UWORD8 *uv,int ys,int uvs,int w,int h){
-    pic_t p={y,uv,ys,uvs,w,h,0};
-    if(isb){p.due=seen++; push(&p);} else held=p;
+
+
+/* ---- keys: the bytes themselves, because the computer that plays the sound talks in ESC[9x~ ---- */
+#define FROM_COMPUTER 1000 /* + 97, 98, 99 */
+static int key(void){ /* one key without waiting, 0 = none; arrows come as h j k l, Esc as 27 */
+    int c=os->read_byte(0);
+    if(c<0)return 0;
+    if(c=='\n')c='\r';
+    if(c==127)c=8;
+    if(c!=27)return c;
+    int d=os->read_byte(20); if(d<0)return 27;
+    if(d!='['&&d!='O')return -1;
+    int n=0;
+    do{ d=os->read_byte(20); if(d>='0'&&d<='9'&&n<1000)n=n*10+d-'0'; }while(d>=0&&(d<0x40||d>0x7E));
+    if(d=='~')return n>=97&&n<=99?FROM_COMPUTER+n:-1;
+    return d=='A'?'k':d=='B'?'j':d=='C'?'l':d=='D'?'h':-1;
+}
+static void tell(const char *what){os->write(what,strlen(what));} /* to the computer on the cable */
+
+/* ---- what to do next: set by a key, seen by every loop ---- */
+enum {A_NONE,A_QUIT,A_BACK,A_NEXT,A_PREV,A_ENDED,A_SEEK,A_SEARCH,A_ABOUT,A_FAILED};
+static int act;
+static int loading_stops; /* b too: there is a list to go back to */
+static int stopped(void){ /* while something loads: q leaves the app, Esc drops it */
+    int c=key();
+    if(c=='q'||c==3)act=A_QUIT; else if(c==27||(c=='b'&&loading_stops))act=A_BACK;
+    animate();
+    return act!=A_NONE;
+}
+
+static char url[2400],host[128]; static const char *path;
+#define YTP_BUF url
+#include "ythttp.h"
+#include "ytjson.h"
+#include "ytplayer.h"
+#include "ytsearch.h"
+#include "tracks.h"
+
+/* The bytes not taken yet of what plays. In a video core 0 puts them in and core 1 takes them. */
+static unsigned char vring[VIDEO_RING],*ring; static unsigned ring_size; static volatile unsigned rd,wr;
+static char list[LIST_CAP];
+static int qpage;
+/* a song's questions are longer than a video's, and only its side of `mem` has the room */
+static char video_request[3072];
+#define request (songs?mem.m.long_request:video_request)
+#define REQUEST_MAX (songs?sizeof mem.m.long_request:sizeof video_request)
+
+/* ---- network: the one connection ---- */
+static char peer[64]; /* who it is to; "" = closed */
+static void shut(void){os->link_close(); peer[0]=0;}
+static int dial(const char *to){
+    shut();
+    if(os->link_open(to,443,1,link_roots,LINK_ROOTS)!=PLAT_OK)return 0;
+    snprintf(peer,sizeof peer,"%s",to); return 1;
+}
+static void status(const char *t);
+static int online(void){ /* picoos joins the Wi-Fi by itself; 0 = still not, or a key ended the wait */
+    unsigned from=os->millis();
+    while(os->wifi_state()!=PLAT_WIFI_UP){
+        status("joining Wi-Fi...");
+        if(stopped()||os->millis()-from>30000u)return 0;
+        os->sleep(20);
+    }
     return 1;
 }
-static void show_held(void){if(held.y){held.due=seen++; push(&held); held.y=0;}}
-#ifdef BENCH
-static volatile unsigned tdec[2],ndec[2],wdec[2];
-#endif
-unsigned char nal[NAL_MAX+8] __attribute__((aligned(4))); /* the decoder works in it, and needs 8 more */ static unsigned len,skipped; static int fresh,left_out; static iv_obj_t *dec;
-static void emit(void){
-    if(!len)return;
-    int type=nal[4]&31; isb=type==1&&!(nal[4]&0x60);
-    if((type==1||type==5)&&!isb)show_held();
-#ifdef BENCH
-    uint32_t from=time_us_32(); guard_us=0;
-#endif
-    ivd_video_decode_ip_t di={0}; ivd_video_decode_op_t dp={0};
-    di.u4_size=sizeof di; dp.u4_size=sizeof dp; di.e_cmd=IVD_CMD_VIDEO_DECODE; di.pv_stream_buffer=nal; di.u4_num_Bytes=len;
-    static unsigned char dummy[4];
-    di.s_out_buffer.u4_num_bufs=3;
-    for(int i=0;i<3;i++){di.s_out_buffer.pu1_bufs[i]=dummy; di.s_out_buffer.u4_min_out_buf_size[i]=i?18432:73728;}
-    if(ih264d_api_function(dec,&di,&dp))errs++;
-#ifdef BENCH
-    if(type==1||type==5){unsigned t=time_us_32()-from-guard_us; tdec[isb]+=t; ndec[isb]++; if(t>wdec[isb])wdec[isb]=t;}
-#endif
-    len=0;
-}
-static int put(const void *src,unsigned n){
-    const unsigned char *s=src;
-    if(song_on)return song_put(src,n);
-    if(s==start4){fresh=1; return 1;}
-    if(fresh){
-        fresh=0;
-        left_out=(s[0]&31)==1&&!(s[0]&0x60)&&lag>(int)frame_us; /* too late: leave out one B picture, then see again */
-        if(left_out){emit(); seen++; skipped++; lag=0;} else{emit(); memcpy(nal,start4,4); len=4;}
+/* A question whose answer is read as it arrives: `request` to `to`, every byte to feed. 1 = feed has all it wants. */
+static unsigned char chunk[1024];
+static int ask_json(const char *to,int n,int (*feed)(const unsigned char *,unsigned)){
+    if(n<=0||n>=(int)REQUEST_MAX||!online()||!dial(to)||os->link_send(request,(size_t)n)!=PLAT_OK){shut(); return 0;}
+    unsigned heard=os->millis(); int r=0;
+    while(!r&&!stopped()){
+        long got=os->link_recv(chunk,sizeof chunk,20);
+        if(got<0||os->millis()-heard>20000u)break;
+        if(!got)continue;
+        heard=os->millis(); r=feed(chunk,(unsigned)got);
     }
-    if(left_out)return 1;
-    if(len+n>NAL_MAX){printf("picture too big, left out\n"); len=0; left_out=1; seen++; return 1;} /* a glitch until the next whole picture, but it plays on */
-    memcpy(nal+len,s,n); len+=n; return 1;
-}
-static volatile int ended,parked; static volatile unsigned seekto,seekms;
-static void keep(void){ if(song_on)song_keep(); }
-static int song_wait(void){ if(!want)sleep_us(2000); return !want; } /* core 1 */
-/* core 1 rests in RAM: core 0 writes flash on the way to the next song (queue, list), and nothing may run from it then */
-static void __no_inline_not_in_flash_func(song_rest)(int until_want){ while(want!=until_want)__wfe(); }
-static void song_core1(void){
-    for(;;){
-        demux();
-        if(!want){ended=1; __sev(); song_rest(1);} /* all of it is read; a jump back may still come */
-        parked=1; __sev(); song_rest(0);
-        fpos=seekto;
-    }
-}
-static void configure(void){
-    ivd_ctl_set_config_ip_t si={0}; ivd_ctl_set_config_op_t so={0}; si.u4_size=sizeof si; so.u4_size=sizeof so;
-    /* out in the order decoded, which needs 2 buffers less; app_frame puts them in the order shown */
-    si.e_cmd=IVD_CMD_VIDEO_CTL; si.e_sub_cmd=IVD_CMD_CTL_SETPARAMS; si.e_vid_dec_mode=IVD_DECODE_FRAME; si.e_frm_skip_mode=IVD_SKIP_NONE; si.e_frm_out_mode=IVD_DECODE_FRAME_OUT;
-    ih264d_api_function(dec,&si,&so);
-}
-#ifdef BENCH
-void prof_start(void),prof_print(void);
-#endif
-static void decode(void){
-#ifdef BENCH
-    prof_start();
-#endif
-    ih264d_create_ip_t ci={0}; ih264d_create_op_t co={0};
-    ci.s_ivd_create_ip_t.u4_size=sizeof ci; ci.s_ivd_create_ip_t.e_cmd=IVD_CMD_CREATE;
-    ci.s_ivd_create_ip_t.e_output_format=IV_YUV_420P; ci.s_ivd_create_ip_t.pf_aligned_alloc=al; ci.s_ivd_create_ip_t.pf_aligned_free=fr;
-    co.s_ivd_create_op_t.u4_size=sizeof co;
-    if(ih264d_api_function(0,&ci,&co)){printf("create fail\n");for(;;)__wfe();}
-    iv_obj_t *h=co.s_ivd_create_op_t.pv_handle; h->pv_fxns=(void*)ih264d_api_function; h->u4_size=sizeof(iv_obj_t); dec=h;
-    ih264d_ctl_set_num_cores_ip_t ni={sizeof ni,IVD_CMD_VIDEO_CTL,(IVD_CONTROL_API_COMMAND_TYPE_T)IH264D_CMD_CTL_SET_NUM_CORES,1}; ih264d_ctl_set_num_cores_op_t no={sizeof no}; ih264d_api_function(h,&ni,&no);
-    configure();
-    for(;;){
-        demux();
-        if(!want)break;
-        len=0; fresh=0; left_out=0; held.y=0; /* a half-read picture is dropped */
-        parked=1; __sev(); while(want)__wfe();
-        ivd_ctl_reset_ip_t ri={0}; ivd_ctl_reset_op_t ro={0}; ri.u4_size=sizeof ri; ro.u4_size=sizeof ro; ri.e_cmd=IVD_CMD_VIDEO_CTL; ri.e_sub_cmd=IVD_CMD_CTL_RESET;
-        ih264d_api_function(dec,&ri,&ro);
-        configure();
-        fpos=seekto; seen=(unsigned)(seekms*1000ull/frame_us);
-        replay_sets();
-    }
-    emit(); show_held();
-    ended=1; __sev();
-    for(;;)__wfe();
+    shut(); return r>0;
 }
 
-static int dw=LCD_W,dh=LCD_W*9/16,px0,py0; /* the picture on the screen: the video's own shape, as big as fits it */
-static int hinted,osd_on,dirty,want_pause,frozen,dma_ch;
-#include "ui.h"
-static uint16_t line[2][LCD_W*2]; static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[LCD_W];
-static inline int c8(int v){return v<0?0:v>255?255:v;}
-static const char *msg=""; static int cover; /* cover: a song, its square picture */
-static char now_text[12],len_text[12]; static int bar_w;
+static char head[3584]; static unsigned hlen,hend; /* an answer's head; hend..hlen is the start of its body */
+static int read_head(void){ /* the status, 0 = nothing sensible came */
+    unsigned heard=os->millis(); hlen=hend=0;
+    while(hlen<sizeof head-1){
+        long got=os->link_recv(head+hlen,sizeof head-1-hlen,20);
+        if(got<0||os->millis()-heard>10000u)return 0;
+        animate();
+        if(!got)continue;
+        heard=os->millis(); hlen+=(unsigned)got; head[hlen]=0;
+        char *e=strstr(head,"\r\n\r\n");
+        if(e){ hend=(unsigned)(e-head)+4; return hlen>12?atoi(head+9):0; }
+    }
+    return 0;
+}
+static const char *header(const char *name){ /* its value, or NULL */
+    size_t n=strlen(name);
+    for(const char *p=head;(p=strchr(p,'\n'))&&p<head+hend;) if(!strncasecmp(++p,name,n)){p+=n; while(*p==' ')p++; return p;}
+    return NULL;
+}
+static int split(void){ /* host and path of url */
+    const char *slash=strncmp(url,"https://",8)?NULL:strchr(url+8,'/');
+    if(!slash||slash-url-8>=(long)sizeof host)return 0;
+    memcpy(host,url+8,(size_t)(slash-url-8)); host[slash-url-8]=0; path=slash; return 1;
+}
+/* a picture into ring[0..]; its size, 0 = not this time. The connection stays open: nearly all come from one server */
+static unsigned picture(const char *from,const char *at){
+    for(int i=0;i<2;i++){ /* the server may have closed the kept connection: once more on a new one */
+        if(strcmp(peer,from)&&!dial(from))return 0;
+        int n=snprintf(request,REQUEST_MAX,"GET %s HTTP/1.1\r\nHost: %s\r\n\r\n",at,from);
+        if(os->link_send(request,(size_t)n)!=PLAT_OK){shut(); continue;}
+        int code=read_head(); const char *cl=code?header("Content-Length:"):NULL; unsigned len=cl?strtoul(cl,NULL,10):0;
+        if(!code){shut(); continue;}
+        if(code!=200||!len||len>ring_size||hlen-hend>len){shut(); return 0;}
+        unsigned have=hlen-hend,heard=os->millis(); memcpy(ring,head+hend,have);
+        while(have<len){
+            long got=os->link_recv(ring+have,len-have,20);
+            if(got<0||os->millis()-heard>8000u){shut(); return 0;}
+            if(got){have+=(unsigned)got; heard=os->millis();}
+            animate();
+        }
+        return len;
+    }
+    return 0;
+}
+
+/* ---- the bytes of a video or a song ---- */
+static unsigned got,total,heard_at,retry_at; static int linked,tries,dead; static volatile int over;
+static int connect_media(void){ /* ask for everything from byte `got` on; 1 = its bytes are coming */
+    for(int hop=0;hop<5;hop++){
+        if(!dial(host))return 0;
+        static char tail[256];
+        int n=snprintf(tail,sizeof tail," HTTP/1.1\r\nHost: %s\r\nUser-Agent: pico\r\nRange: bytes=%u-\r\nConnection: close\r\n\r\n",host,got);
+        if(os->link_send("GET ",4)!=PLAT_OK||os->link_send(path,strlen(path))!=PLAT_OK||os->link_send(tail,(size_t)n)!=PLAT_OK)break;
+        int code=read_head();
+        if(code/100==3){
+            const char *to=header("Location:"); size_t len=to?strcspn(to,"\r\n"):0;
+            if(len<9||len>=sizeof url)break;
+            memcpy(url,to,len); url[len]=0; if(!split())break;
+            continue;
+        }
+        const char *cl=header("Content-Length:");
+        if((code!=206&&!(code==200&&!got))||!cl)break;
+        total=got+strtoul(cl,NULL,10);
+        unsigned k=hlen-hend,at=wr%ring_size,first=ring_size-at<k?ring_size-at:k; /* the caller saw to it that the head fits */
+        memcpy(ring+at,head+hend,first); memcpy(ring,head+hend+first,k-first); barrier(); wr+=k; got+=k; wake();
+        linked=1; heard_at=os->millis(); if(got>=total){over=1; shut();}
+        return 1;
+    }
+    shut(); return 0;
+}
+static void pump(void){ /* never waits, but for a connection that has to be made again */
+    if(over||dead){wake(); return;}
+    unsigned now=os->millis(),room=ring_size-(wr-rd);
+    if(!linked){
+        if(room<sizeof head||(int)(now-retry_at)<0||os->wifi_state()!=PLAT_WIFI_UP){ os->key_ready(0); return; }
+        if(++tries>8){dead=1; return;}
+        if(!connect_media())retry_at=os->millis()+1000u*(unsigned)tries;
+        return;
+    }
+    if(!room){heard_at=now; return;}
+    unsigned at=wr%ring_size,n=ring_size-at<room?ring_size-at:room;
+    long k=os->link_recv(ring+at,n,0);
+    if(k>0){ barrier(); wr+=(unsigned)k; got+=(unsigned)k; heard_at=now; tries=0; if(got>=total){over=1; shut();} wake(); }
+    else if(k<0||now-heard_at>8000u){shut(); linked=0; retry_at=now;}
+}
+static void open_from(unsigned byte){ shut(); rd=wr=0; got=byte; over=dead=tries=0; linked=0; retry_at=os->millis(); }
+
+/* ---- demux.h: the file apart. A video's pictures go to the decoder on core 1, a song's sound to the headphones ---- */
+static unsigned fpos; /* how far the file has been read */
+static void tick(void);
+static int get(void *p,unsigned n){
+    unsigned char *d=p; fpos+=n;
+    while(n){
+        if(songs&&act)return 0;
+        unsigned have=wr-rd;
+        if(!have){
+            if(over&&wr==rd)return 0;
+            if(!songs){doze(); continue;}
+            if(dead)return 0;
+            tick(); if(wr==rd&&!act)os->sleep(2); continue;
+        }
+        barrier();
+        unsigned k=have<n?have:n,at=rd%ring_size,first=ring_size-at<k?ring_size-at:k;
+        memcpy(d,ring+at,first); memcpy(d+first,ring,k-first); barrier(); rd+=k; d+=k; n-=k;
+    }
+    return 1;
+}
+static int put(const void *p,unsigned n);
+static void keep(void);
+static union {unsigned char b[2048]; long align;} boxmem; /* demux.h holds one moov or moof at a time; a song's are bigger */
+static void *box_alloc(size_t n){return songs?n<=sizeof mem.m.box?mem.m.box:NULL:n<=sizeof boxmem?boxmem.b:NULL;}
+#define malloc(n) box_alloc(n)
+#define free(p) ((void)(p))
+#include "demux.h"
+#include "song.h"
+#undef malloc
+#undef free
+#define SONG_AT ((offsetof(thumb_t,small)+7)&~7u)
+_Static_assert(sizeof(thumb_t)<=THUMBS&&SONG_AT+sizeof(struct song)<=THUMBS,"the song decoder does not fit the pictures' memory");
+
+/* ---- what plays ---- */
+static char vid[12],ask[12],title[44],by[28],next_link[64];
+static int take(const char *link){ /* 1 = it is now what plays */
+    const char *id=strstr(link,"v=");
+    if(!id||strlen(id+2)<11)return 0;
+    memcpy(vid,id+2,11); memcpy(ask,id+2,11); is_music=!strncmp(link,"https://music.",14); return 1;
+}
+static const char *msg="";
+static void clock_text(char *t,unsigned sec){
+    if(sec>=3600)snprintf(t,12,"%u:%02u:%02u",sec/3600,sec/60%60,sec%60); else snprintf(t,12,"%u:%02u",sec/60,sec%60);
+}
 static void put_rect(uint16_t *o,int sy,int x0,int w,int x,int y,int rw,int rh,int fg){
     if(sy<y||sy>=y+rh)return;
     for(int i=x-x0;i<x-x0+rw;i++)if(i>=0&&i<w)o[i]=__builtin_bswap16((uint16_t)fg);
@@ -205,346 +313,218 @@ static void put_text(uint16_t *o,int sy,int x0,int w,int x,int y,const char *t,i
         for(int k=0;k<5;k++)if(g[k]>>r&1)put_rect(o,sy,x0,w,x+k,sy,1,1,fg);
     }
 }
-static void bar_line(char *,const char *,const char *),play_bar(char *,const char *,const char *,const char *,const char *);
-static int in_zone(int sy){ return sy>=(cover?LCD_H-64:LCD_H-32)||(!cover&&sy<30&&track_title[0]); }
-/* one screen row, pixels x0..x0+w-1: darkened under the controls, then the controls */
-static void __noinline overlay(uint16_t *o,int sy,int x0,int w){ /* in flash: RAM is what the decoder needs */
-    if(!osd_on||!in_zone(sy))return;
-    for(int i=0;i<w;i++)o[i]=__builtin_bswap16((uint16_t)((__builtin_bswap16(o[i])>>2)&0x39E7));
-    if(cover){put_text(o,sy,x0,w,8,LCD_H-58,track_title,UI_INK); put_text(o,sy,x0,w,8,LCD_H-46,track_by,UI_GREY);}
-    else{put_text(o,sy,x0,w,8,6,track_title,UI_INK); put_text(o,sy,x0,w,8,18,track_by,UI_GREY);}
-    put_rect(o,sy,x0,w,8,LCD_H-18,LCD_W-16,3,UI_GREY); put_rect(o,sy,x0,w,8,LCD_H-18,bar_w,3,UI_INK);
-    if(sy>=LCD_H-9){
-        char b[54]; play_bar(b,now_text,len_text,msg,!can_return?(track_next[0]||is_music?"n next  q quit":"q quit"):track_next[0]||is_music?"n next  / search  b back  q quit":"n next  / search  b back  q quit"+8);
-        put_rect(o,sy,x0,w,0,sy,LCD_W,1,UI_INK); put_text(o,sy,x0,w,1,LCD_H-8,b,UI_PAPER);
-    }
+static int resolve(int itag){ /* the address of its picture or sound, split into host and path */
+    ytp_itag=itag; ytp_reset();
+    int n=ytp_request(request,REQUEST_MAX,ask);
+    return ask_json(yth_host,n,ytp_feed)&&split();
 }
-static void __not_in_flash_func(show)(int dma){
-    for(int y=0,b=0;y<dh;y+=2,b^=1){
-        uint16_t *o=line[b];
-        for(int k=0;k<2;k++){
-            int sy=(y+k)*fh/dh; const uint8_t *py=fy+sy*fys,*puv=fuv+(sy>>1)*fuvs;
-            for(int x=0;x<dw;x++){
-                int sx=xs[x],l=ty[py[sx]],u=puv[sx&~1],v=puv[sx|1];
-                int r=c8((l+tv_r[v])>>6),g=c8((l+tv_g[v]+tu_g[u])>>6),bl=c8((l+tu_b[u])>>6);
-                *o++=__builtin_bswap16((uint16_t)((r>>3)<<11|(g>>2)<<5|bl>>3));
-            }
-            overlay(o-dw,py0+y+k,px0,dw);
-        }
-        if(!frozen){srow=(y+2)*fh/dh&~1; __sev();} /* the decoder may write over these rows now */
-        dma_channel_wait_for_finish_blocking(dma);
-        dma_channel_transfer_from_buffer_now(dma,line[b],dw*2*2);
-    }
+
+static int search_page(void);
+#include "video.h"
+#include "music.h"
+
+static void status(const char *t){
+    if(!songs&&started){msg=t; redraw(); return;}
+    if(waiting){ char a[17]; const char *b=strlen(t)>16?strchr(t,' '):0; snprintf(a,sizeof a,"%.*s",b?(int)(b-t):16,t); wait_say(a,b?b+1:""); }
+    else if(loading)load_say(t);
+    else if(song_screen)song_say(t);
+    else bar(t,STOP_KEYS);
 }
-void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc times bigger, on black */
-    uint8_t px[6*2*8*2*2]; /* on the stack: 384 bytes only while writing a letter */
-    for(;*t&&x+6*sc<=LCD_W;x+=6*sc){
-        int w=6*sc,h=8*sc,n=0; const uint8_t *g=letter(&t);
-        for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:fg?0:255; px[n++]=on?fg&255:fg?0:255;}
-        uint8_t cc[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},rr[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
-        lcd_busy++; lcd_io_cmd(0x2A,cc,4); lcd_io_cmd(0x2B,rr,4);
-        gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
-        spi_write_blocking(spi0,px,n); gpio_put(CS,1); lcd_busy--;
-    }
-}
-void box_draw(int music,const char *words,int up){
-    char b[124]; /* the words are 95 bytes at most */
-    text(4,LCD_H/2-40,2,music==2?"search Pinterest":music?"search YouTube Music":"search YouTube",UI_GREY);
+
+/* ---- the search box, the list and the grid ---- */
+static void box_draw(const char *words,int music,int up){
+    char b[124];
+    text(4,LCD_H/2-40,2,music==3?"search Pinterest":music?"search YouTube Music":"search YouTube",UI_GREY);
     snprintf(b,sizeof b,"%s_%25s",box_tail(words,25),""); text(4,LCD_H/2-8,2,b,UI_INK);
     bar(up?"":"joining Wi-Fi...","enter search  esc back");
 }
-void rect(int x,int y,int w,int h,int colour){
-    uint8_t buf[LCD_W*2],col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
-    for(int i=0;i<w;i++){buf[2*i]=colour>>8; buf[2*i+1]=colour;}
-    lcd_busy++; lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
-    gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
-    for(int r=0;r<h;r++)spi_write_blocking(spi0,buf,w*2);
-    gpio_put(CS,1); lcd_busy--;
-}
-#include "grid.h"
-/* pictures[] in song mode: the grid's and the cover's memory, then the decoder's (struct song), then the speaker's */
-#define SONG_AT ((sizeof(thumb_t)+7)&~7u)
-#define SPEAKER_AT ((SONG_AT+sizeof(struct song)+7)&~7u)
-_Static_assert(SPEAKER_AT+32768<=PICTURES,"too little left for what waits for the headphones");
-void *song_speaker(int *size){*size=PICTURES-SPEAKER_AT; return pictures+SPEAKER_AT;}
-#define COVER 160
-void song_cover(const unsigned char *jpg,unsigned n){ /* the song screen: the square middle of the video's picture */
-    load_end(); lcd_bar(0,1,0); rect(0,0,LCD_W,COVER+4,UI_PAPER);
-    if(!n||!thumb_read(jpg,n)){rect((LCD_W-COVER)/2,4,COVER,COVER,UI_GREY); return;}
-    int h=T->h_,w=T->w,side=h<w?h:w; uint16_t *o=line[0];
-    for(int y=0;y<COVER;y++){
-        const uint16_t *s=T->px+((h-side)/2+y*side/COVER)*w+(w-side)/2;
-        for(int x=0;x<COVER;x++)o[x]=s[x*side/COVER];
-        lcd_blit((LCD_W-COVER)/2,4+y,COVER,1,(const uint8_t*)o);
-    }
-}
-static int box_byte(int ms){return getchar_timeout_us(ms<0?0:ms*1000);}
-int box_key(char *w,unsigned cap,int *changed){ /* one key, if any: 1 Enter, -1 leave */
-    int k=keys_read(box_byte); *changed=k!=KEY_EOF;
-    return *changed?box_typed(w,cap,k):0;
-}
-static uint32_t stack1[2048];
-static void window(int x,int y,int w,int h){ /* then the pixels: CS stays low until the caller raises it */
-    uint8_t col[4]={x>>8,x,(x+w-1)>>8,(x+w-1)&255},row[4]={y>>8,y,(y+h-1)>>8,(y+h-1)&255},wr=0x2C;
-    lcd_io_cmd(0x2A,col,4); lcd_io_cmd(0x2B,row,4);
-    gpio_put(CS,0);gpio_put(DC,0);spi_write_blocking(spi0,&wr,1);gpio_put(DC,1);
-}
-static void frame(void){
-    window(px0,py0,dw,dh); show(dma_ch);
-    dma_channel_wait_for_finish_blocking(dma_ch); while(spi_is_busy(spi0)); gpio_put(CS,1);
-}
-static void paint_sides(void){ /* the controls' rows where there is no picture */
-    for(int sy=0;sy<LCD_H;sy++){
-        if(!in_zone(sy))continue;
-        uint16_t *o=line[0]; memset(o,0,LCD_W*2); overlay(o,sy,0,LCD_W);
-        if(sy<py0||sy>=py0+dh){window(0,sy,LCD_W,1); spi_write_blocking(spi0,(uint8_t*)o,LCD_W*2); gpio_put(CS,1);}
-        else if(px0){
-            window(0,sy,px0,1); spi_write_blocking(spi0,(uint8_t*)o,px0*2); gpio_put(CS,1);
-            window(px0+dw,sy,LCD_W-px0-dw,1); spi_write_blocking(spi0,(uint8_t*)(o+px0+dw),(LCD_W-px0-dw)*2); gpio_put(CS,1);
-        }
-    }
-}
-static void redraw(void){ if(frozen)frame(); paint_sides(); dirty=0; } /* a picture is only ours while `frozen` */
-void lcd_bar(int done,int total,int colour){ /* loading and errors: a line at the bottom; colour 0 = clear the screen */
-    int w=colour?(int)((long long)done*LCD_W/total):LCD_W,y=colour?LCD_H-14:0,h=colour?4:LCD_H;
-    if(w)rect(0,y,w,h,colour);
-}
-static void song_say(const char *t){ msg=t; paint_sides(); }
-void status(const char *t){ /* loading: words; with a picture: the icon by the clock */
-    if(song_on&&!loading&&!waiting){song_say(t); return;}
-    if(!hinted){
-        if(waiting){ /* 16 letters a line */
-            char a[17]; const char *b=strlen(t)>16?strchr(t,' '):0;
-            snprintf(a,sizeof a,"%.*s",b?(int)(b-t):16,t); wait_say(a,b?b+1:"");
-        }
-        else if(loading)load_say(t);
-        else bar(t,STOP_KEYS);
-        return;
-    }
-    msg=t; redraw();
-}
-void back_after_error(void){if(can_return)back_to_list(); back_to_os();}
-void back_to_os(void){
-    if(get_core_num()==0&&song_on)sound_stop();
-    if(get_core_num()==0)bt_bye(); /* the decoder fails on core 1: the radio is not its own */
-    watchdog_hw->scratch[0]=0; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
-}
-void check_quit(void){if(getchar_timeout_us(0)=='q')back_to_os();}
-static int song_move=2; /* 2: none; 1 next, -1 previous, 0 it ran out */
-static uint64_t t0; static int stalled; static unsigned lastsec=~0u;
-static unsigned shown_ms(void){return song_on?song_ms():(unsigned)(fdue*(uint64_t)frame_us/1000);}
-static void osd_open(void),osd_update(unsigned ms),leave_keys(int c);
-static uint32_t now_ms(void){return to_ms_since_boot(get_absolute_time());}
-static void song_park(void){ /* core 1 leaves the file and the speaker alone */
-    want=1; __sev(); while(!parked){watchdog_update(); stream_poll(); sound_poll();}
-}
-static void song_seek(int at){ /* core 1 parked: on from the piece of the file that holds `at` */
-    unsigned i=seg_at(at);
-    sound_drop(); seekto=segoff[i]; song_jump(segms[i],now_ms()); stream_seek(seekto); ended=0; parked=0; __dmb(); want=0; __sev();
-}
-static void seek(int by){
-    if(!segs)return;
-    int at=(int)shown_ms()+by; if(at<0)at=0;
-    if(song_on){song_park(); song_seek(at); osd_open(); return;}
-    unsigned i=seg_at(at);
-    osd_open(); osd_update(segms[i]); status("jumping..."); stalled=1;
-    seekto=segoff[i]; seekms=segms[i]; __dmb(); want=1; __sev();
-    while(!parked){watchdog_update(); stream_poll();}
-    stream_seek(seekto); qr=qw; lag=0; t0=0; parked=0; __dmb(); want=0; __sev();
-}
-static void pause_play(void){
-    uint64_t from=time_us_64();
-    printf("\033]7777;p\007"); osd_open(); status("paused");
+static int ask_words(void){ /* 1 = query is new, 0 = left */
+    char words[95]=""; int up=-1,changed=1,music=query[0]==2||query[0]==3?query[0]:0; /* the mark: 2 music, 3 pins */
+    load_end(); lcd_bar(0,1,0);
     for(;;){
-        watchdog_update(); stream_poll(); stream_idle();
-        int c=getchar_timeout_us(0);
-        if(c==27){int d=getchar_timeout_us(20000); if(d<0){leave_keys('b'); back_to_os();} stream_sound();}
-        leave_keys(c);
-        if(c==' ')break;
+        int now=os->wifi_state()==PLAT_WIFI_UP;
+        if(changed||now!=up){up=now; box_draw(words,music,up); changed=0;}
+        if(!os->key_ready(20))continue;
+        int k=os->read_key(); if(k==KEY_EOF)return 0;
+        int r=box_typed(words,sizeof words-1-(music!=0),k); changed=1;
+        if(r<0)return 0;
+        if(r>0&&*words)break;
     }
-    if(t0)t0+=time_us_64()-from;
-    status(""); osd_open();
+    char mark[2]={(char)music,0}; snprintf(query,sizeof query,"%s%s",mark,words); qpage=0; return 1;
 }
-static uint64_t osd_until;
-static void clock_text(char *t,unsigned sec){
-    if(sec>=3600)snprintf(t,12,"%u:%02u:%02u",sec/3600,sec/60%60,sec%60); else snprintf(t,12,"%u:%02u",sec/60,sec%60);
-}
-static void osd_update(unsigned ms){ /* the time, the length and the bar */
-    lastsec=ms/1000; dirty=1; clock_text(now_text,ms/1000);
-    len_text[0]=0; bar_w=0;
-    if(totalms){clock_text(len_text,totalms/1000); bar_w=ms>=totalms?LCD_W-16:(int)((long long)ms*(LCD_W-16)/totalms);}
-}
-static void osd_open(void){ osd_on=1; osd_until=time_us_64()+3000000; osd_update(shown_ms()); }
-static void clock_line(void){ /* once per picture: the controls hide when their time is up */
-    if(!hinted){hinted=1; osd_open(); return;}
-    if(!osd_on)return;
-    if(time_us_64()>osd_until){osd_on=0; dirty=1; return;}
-    if(shown_ms()/1000!=lastsec)osd_update(shown_ms());
-}
-static const char *volume_line(int step){ static char b[40]; snprintf(b,sizeof b,"volume %d",stream_volume(step)); return b; }
-static void leave_keys(int c){ /* the keys that end the player */
-    if(c=='+')c='=';
-    if(c=='q')back_to_os();
-    if(c=='n'){ if(song_on)song_move=1; else stream_next(); }
-    if(c=='p'){ if(song_on)song_move=-1; else stream_prev(); }
-    if(c=='r'||c=='s')status(stream_mode(c));
-    if((c=='-'||c=='=')&&!song_on)printf("\033]7777;v;%c\007",c=='-'?'-':'+');
-    if((c=='-'||c=='=')&&song_on)status(volume_line(c=='-'?-1:1));
-    if(song_on&&c==9)status("no list while a song plays");
-    if(can_return&&(c=='a'||c=='i'))stream_about(c);
-    if(can_return&&c=='b')back_to_list();
-    if(can_return&&is_music&&!song_on&&c==9){printf("\033]7777;keep\007"); sleep_ms(50); back_to_list();} /* Tab: the list, and the computer plays on */
-    if(can_return&&c=='/'){ /* a new search: the music plays on under it */
-        if(is_music){printf("\033]7777;keep\007"); sleep_ms(50);}
-        stream_search();
-    }
-}
-static int sound; /* what the computer said about its sound: 1 asked, 2 it is loading, 3 start */
-static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down and up (j k) 60 s; q stops */
-    int c=getchar_timeout_us(0),by=0;
-    if(c<0)return;
-    if(c=='@'){ /* "@seconds": the computer played on while the list was up; the picture goes where the sound is */
-        int to=0;
-        for(int d;(d=getchar_timeout_us(100000))>='0'&&d<='9';)to=to*10+d-'0';
-        seek(to*1000-(int)shown_ms()); return;
-    }
-    if(!osd_on&&c!='q')osd_open(); /* any key shows the controls again */
-    leave_keys(c);
-    if(c==' ')want_pause=1; /* paused once a picture is held, so it can be drawn again */
-    if(c=='h')by=-10000; else if(c=='l')by=10000; else if(c=='j')by=-60000; else if(c=='k')by=60000;
-    if(c==27){
-        int d=getchar_timeout_us(20000); if(d<0){leave_keys('b'); if(!can_return)back_to_os();}
-        int e=d=='['?getchar_timeout_us(2000):-1;
-        if(e=='9'){ /* ESC[99~: picoos on the computer has just connected; 98 and 97 answer wait_sound() */
-            int k=getchar_timeout_us(2000); getchar_timeout_us(2000);
-            if(k=='9')stream_sound(); else if(k=='8')sound=2; else if(k=='7')sound=3;
+/* One page of the list, or what a key of a song asked about. 0 = nothing came: the list on screen stays */
+static int search_page(void){
+    char *rows=(char *)ring,*every=(char *)ring+8192; int again; /* `every` only for songs: their ring is long enough */
+    _Static_assert(8192+ALL_CAP<=SONG_RING&&LIST_CAP<=VIDEO_RING,"rows are gathered in the ring");
+    linked=0; status("searching...");
+    yts_start(rows,LIST_CAP,qpage,query);
+    do{
+        again=0;
+        if(songs&&ys.mode==YM_INSIDE){ys.all=every; ys.allcap=ALL_CAP; every[0]=0;}
+        int ok=ask_json(query[0]==2?"music.youtube.com":yth_host,yts_request(request,REQUEST_MAX,query),yts_feed);
+        (void)ok; /* rows that came are the page, however the answer ended */
+        if(act)return 0;
+        if(ys.found&&ys.mode>=YM_ALBUM_OF){ /* the song's album or artist was found: now what is inside, same name and way back */
+            ys.id[ys.idl]=0; char rest[sizeof query]; snprintf(rest,sizeof rest,"%s",query+2+strcspn(query+2,"\x1f\x1e"));
+            snprintf(query,sizeof query,"\x02\x06%s%s",ys.id,rest);
+            yts_start(rows,LIST_CAP,0,query); again=1;
         }
-        by=e=='D'?-10000:e=='C'?10000:e=='B'?-60000:e=='A'?60000:0;
-    }
-    if(by)seek(by);
+    }while(again);
+    if(!ys.lines)return 0;
+    yts_finish(); memcpy(list,rows,LIST_CAP);
+    if(ys.all){memcpy(mem.m.all,every,ALL_CAP); snprintf(all_query,sizeof all_query,"%s",query); album_ref[0]=0; if(ys.olen)snprintf(album_ref,sizeof album_ref,"%s",ys.olak);}
+    return 1;
 }
-static void wait_sound(void){ /* the first picture is ready: hold it until the computer has the sound, so both start together */
-    if(!stdio_usb_connected())return; /* nobody plays it */
-    uint64_t from=time_us_64();
-    sound=1; printf("\033]7777;wait\007");
-    while(sound<3&&time_us_64()-from<(sound==2?15000000u:500000u)){watchdog_update(); stream_poll(); keys();}
-    printf("waited %u ms for the sound\n",(unsigned)((time_us_64()-from)/1000));
+enum {G_STAY,G_SEARCH,G_PLAY};
+static void music_into(int kind,const char *id,int idn,const char *name){ /* inside an album, artist or playlist; a song's album / artist */
+    char next[sizeof query]; const char *back=query+1;
+    int n=snprintf(next,sizeof next,"\x02%c%.*s\x1f%.24s\x1e",kind,idn,id,name);
+    if(n+strlen(back)>=sizeof next){const char *root=strrchr(back,30); if(root)back=root+1;} /* too long a way back: straight to the words */
+    snprintf(next+n,sizeof next-n,"%s",back); strcpy(query,next); qpage=0;
 }
-void low_power(void){ /* 96 MHz: the screen's wire still runs at 48 MHz */
-    set_sys_clock_khz(96000,true);
-    clock_configure(clk_peri,0,CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,clock_get_hz(clk_sys),clock_get_hz(clk_sys));
-    spi_set_baudrate(spi0,75000000);
+static void music_kind(int kind){ /* the same words as songs (0), albums, artists or playlists */
+    char next[sizeof query],mark[2]={(char)kind,0}; const char *s=strrchr(query,30); s=s?s+1:query+1; s+=*s>=3&&*s<=5;
+    snprintf(next,sizeof next,"\x02%s%s",mark,s); strcpy(query,next); qpage=0;
 }
-int kb_asleep(void){int s=plat_bt_now(); return s!=PLAT_BT_NONE&&s!=PLAT_BT_UP;}
-APP_LABEL("yt music pins", "videos, songs, pictures");
-
-static const char *song_line(int s){
-    static char b[54];
-    if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)!=CYW43_LINK_UP&&(s==SONG_BUFFERING||s==SONG_LOADING))return "no network";
-    if(s==SONG_CONNECTING){snprintf(b,sizeof b,"connecting to %.20s...",sound_name()); return b;}
-    if(s==SONG_GONE){snprintf(b,sizeof b,"%.18s not there: space retries",sound_name()); return b;}
-    return s==SONG_LOADING?"loading...":s==SONG_BUFFERING?"buffering...":s==SONG_PAUSED?"paused":"";
+static int enqueue(const char *row,int front){ /* how many wait, -1: full */
+    unsigned len=(unsigned)strcspn(row,"\n\1"),old=(unsigned)strlen(queue);
+    if(old+len+2>LIST_CAP)return -1;
+    if(front)memmove(queue+len+1,queue,old+1); else queue[old+len+1]=0;
+    char *at=front?queue:queue+old; memcpy(at,row,len); at[len]='\n';
+    int n=0; for(const char *s=queue;(s=strchr(s,'\n'));s++)n++;
+    return n;
 }
-static void song_start(void){ /* core 1 from the song's first byte */
-    want=0; parked=0; ended=0; fpos=0; is_song=0; segs=0; totalms=0; setlen=0;
-    sound_drop(); song_begin(pictures+SONG_AT,now_ms());
-    multicore_launch_core1_with_stack(song_core1,stack1,sizeof stack1);
+static int music_key(int c,int sel){
+    char link[200],words[108],who[30],note[40]; const char *back=strchr(query,30);
+    if(back&&(c=='b'||c==27||c==8)){memmove(query+1,back+1,strlen(back)); qpage=0; return G_SEARCH;}
+    if(c=='s'||c=='a'||c=='r'||c=='t'){music_kind(c=='a'?3:c=='r'?4:c=='t'?5:0); return G_SEARCH;}
+    if((c!='o'&&c!='i'&&c!='e'&&c!='w'&&c!='\r')||!grid_link(list,sel,link,sizeof link))return G_STAY;
+    grid_words(list,sel,words,who);
+    if(link[0]=='b'){ if(c!='\r')return G_STAY; music_into(6,link+2,(int)strcspn(link+2," "),words); return G_SEARCH; }
+    if(c=='o'||c=='i'){const char *id=strstr(link,"v="); if(!id)return G_STAY; music_into(c=='o'?7:14,id+2,11,c=='o'?words:who); return G_SEARCH;}
+    if(c=='\r')return take(link)?G_PLAY:G_STAY;
+    const char *row=list; while(sel--)row=strchr(row,'\n')+1;
+    int n=enqueue(row,c=='w'); snprintf(note,sizeof note,n<0?"queue is full":"queued: %d waiting",n); grid_say(note); return G_STAY;
 }
-static void song_run(void){ /* a song on the headphones: the screen, the keys, and the next one without a restart */
-    int paused=0,shown=-1; unsigned sec=~0u;
-    py0=4; dh=COVER; px0=(LCD_W-COVER)/2; dw=COVER; cover=1; hinted=1; osd_on=1;
-    song_start(); watchdog_enable(8300,true);
+/* The grid until a song or a video is chosen (G_PLAY, *cell), another list is wanted (G_SEARCH) or the app ends (-1) */
+static int browse(int *cell){
+    dimmed=0; load_end(); lcd_bar(0,1,0);
+    int n=grid_draw(list,qpage),sel=0,next=0;
+    if(!n)return -1;
     for(;;){
-        watchdog_update(); stream_poll(); sound_poll(); if(paused)stream_idle();
-        keys();
-        sound_play(song_flows(ended)&&!paused);
-        int s=song_state(ended,paused,now_ms());
-        if(want_pause){
-            want_pause=0;
-            if(s==SONG_GONE){ /* try the headphones again, from where it was */
-                int at=(int)song_ms(),size; void *mem=song_speaker(&size); song_park(); sound_start(mem,size); song_seek(at);
-            }else paused=!paused;
-            s=song_state(ended,paused,now_ms()); shown=-1;
+        int c=key(),to=sel,pick=-1;
+        if(c=='q'||c==27||c==3){ if(!(c==27&&strchr(query,30)))return -1; }
+        if(c=='/')return ask_words()?G_SEARCH:G_STAY;
+        if(c=='n'&&n==9&&qpage<9){qpage++; return G_SEARCH;}
+        if(c=='p'&&qpage){qpage--; return G_SEARCH;}
+        if(c>='1'&&c<'1'+n){pick=to=c-'1'; c='\r';}
+        else if(c=='h'&&sel)to=sel-1;
+        else if(c=='l'&&sel+1<n)to=sel+1;
+        else if(c=='k'&&sel>=3)to=sel-3;
+        else if(c=='j'&&sel+3<n)to=sel+3;
+        if(c){
+            int at=pick>=0?pick:sel,r=G_STAY; char link[64];
+            if(songs)r=music_key(c,at);
+            else if(c=='\r'&&grid_link(list,at,link,sizeof link)&&take(link))r=G_PLAY;
+            if(r!=G_STAY){*cell=at; return r;}
         }
-        if(s==SONG_BROKEN){song_say("cannot play this song"); sleep_ms(3000); watchdog_update(); back_after_error();}
-        if(s==SONG_ENDED&&song_move==2)song_move=0;
-        if(s!=shown){shown=s; msg=song_line(s); dirty=1;}
-        if(song_ms()/1000!=sec){sec=song_ms()/1000; osd_update(song_ms()); msg=song_line(s);}
-        if(dirty){paint_sides(); dirty=0;}
-        if(song_move!=2){
-            int how=song_move,at=(int)song_ms(); song_move=2;
-            song_park(); sound_drop();
-            if(stream_song_move(how)){song_start(); paused=0; shown=-1; sec=~0u;}
-            else if(!how){song_say("the end"); sleep_ms(2000); watchdog_update(); if(can_return)back_to_list(); back_to_os();}
-            else song_seek(at); /* there is no other one: on with this one */
-        }
+        if(to!=sel){grid_mark(list,sel,to,qpage); sel=to;}
+        if(c)continue;
+        if(next<n){ /* no key waiting: the next picture */
+            char link[200],at[180]=""; const char *id=NULL,*from="i.ytimg.com"; unsigned len;
+            if(grid_link(list,next,link,sizeof link))id=link[0]=='b'?strchr(link,' '):strstr(link,"v=");
+            if(id&&link[0]=='b'&&id[1]!='i'){ /* a cover: as wide as the others, cut to the cell's shape, never progressive */
+                from=id[1]=='l'?"lh3.googleusercontent.com":"yt3.googleusercontent.com"; snprintf(at,sizeof at,"/%s=w120-h68-p-l80-rj",id+2);
+            }else if(id)snprintf(at,sizeof at,"/vi/%.11s/default.jpg",id+2);
+            if(at[0]&&os->wifi_state()==PLAT_WIFI_UP&&(len=picture(from,at)))grid_pic(next,ring,len);
+            next++;
+        }else os->sleep(10);
     }
 }
 
-int main(void){
-    clock_configure(clk_peri,0,CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,clock_get_hz(clk_sys),clock_get_hz(clk_sys));
-    stdio_init_all();
-    spi_init(spi0,75000000); spi_set_format(spi0,8,SPI_CPOL_0,SPI_CPHA_0,SPI_MSB_FIRST);
-    gpio_set_function(SCK,GPIO_FUNC_SPI); gpio_set_function(MOSI,GPIO_FUNC_SPI);
-    const int pins[]={CS,DC,RST,BL}; for(int i=0;i<4;i++){gpio_init(pins[i]);gpio_put(pins[i],i<3);gpio_set_dir(pins[i],GPIO_OUT);}
-    lcd_init(); lcd_bar(0,1,0); gpio_put(BL,1);
-    can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
-    stream_open(); load_end();
-    can_return=!memcmp(IN_FLASH(RET_AT),"RET2",4);
-    if(song_on)song_run();
-    int dma=dma_ch=dma_claim_unused_channel(true); dma_channel_config c=dma_channel_get_default_config(dma);
-    channel_config_set_transfer_data_size(&c,DMA_SIZE_8); channel_config_set_dreq(&c,spi_get_dreq(spi0,true));
-    dma_channel_configure(dma,&c,&spi_get_hw(spi0)->dr,0,0,false);
+/* ---- pins: Pinterest, pins.h over our link and screen ---- */
+static jmp_buf pins_out;
+static int pin_key(void){int c=key(); return c>0&&c<FROM_COMPUTER?c:-1;}
+static void pin_ask(char *words){ if(!ask_words())longjmp(pins_out,1); strcpy(words,query+1); }
+static void pins_fail(const char *why){ trouble(why); longjmp(pins_out,1); }
+#include "pins.h"
+static int pins(const char *words){
+    static char typed[sizeof query];
+    size_t lent=0; unsigned char *more=os->lend(&lent);
+    if(!more||lent<COLOURS+4096){trouble("pins: not from a program"); return PLAT_EIO;}
+    pins_memory(more,(unsigned)lent);
+    snprintf(query,sizeof query,"\x03%s",words);
+    if(!setjmp(pins_out)){
+        if(*words)strcpy(typed,query+1); else pin_ask(typed);
+        pins_wait();
+        pins_loop(typed);
+    }
+    shut(); load_end(); return PLAT_OK;
+}
+
+static int run(const struct core *core,const char *words){
+    os=core; os->screen(1);
     for(int i=0;i<256;i++){ty[i]=(i-16)*75+32; tv_r[i]=(i-128)*102; tv_g[i]=(i-128)*-52; tu_g[i]=(i-128)*-25; tu_b[i]=(i-128)*129;}
-    extern char __StackLimit,end; printf("free for decoder: %u KB\n",(unsigned)(&__StackLimit-&end)/1024);
-    multicore_launch_core1_with_stack(decode,stack1,sizeof stack1);
-    watchdog_enable(8300,true); /* a frozen player restarts into picoos by itself: no unplugging */
-    uint64_t mark=time_us_64(),stall_us=0; unsigned n=0,late=0,worst=0,total=0,stalls=0; /* report every 150 pictures */
-    for(;;){
-        uint64_t waited=time_us_64();
-        while(qr==qw){
-            if(ended&&qr==qw){
-#ifdef BENCH
-                for(int i=0;i<2;i++)printf("%s: %u decoded, %u us each, worst %u, errors %u\n",i?"B":"P/I",ndec[i],ndec[i]?tdec[i]/ndec[i]:0,wdec[i],errs);
-                prof_print();
-#endif
-                printf("video ended\n"); stream_ended(); osd_open(); status("the end"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
-            watchdog_update(); stream_poll(); keys();
-            if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); status("buffering..."); stalled=1;}
+    act=A_NONE; list[0]=0; qpage=0; songs=0; ring=vring; ring_size=VIDEO_RING;
+    if(words[0]==3)return pins(words+1);
+    int search=1,cell=0,direct=!strncmp(words,"https://",8);
+    unsigned volume_was=0;
+    if(words[0]==2){ /* music: on the headphones if some are saved, else it plays like a video, its sound on the computer */
+        sound_start(mem.m.speaker,SPEAKER);
+        if(sound_state()!=SOUND_NONE){
+            songs=1; ring=mem.m.ring; ring_size=SONG_RING; queue[0]=0;
+            char saved[2]={0};
+            if(os->load("/.music",saved,1)==1&&saved[0]>='0'&&saved[0]<='0'+10)mode.volume=(unsigned char)(saved[0]-'0');
+            volume_was=mode.volume; sound_volume(mode.volume*10);
         }
-        static int begun; if(!begun){begun=1; wait_sound(); continue;} /* a key may have jumped meanwhile: look again */
-        __dmb(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
-        uint64_t now=time_us_64(),at;
-        if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
-        if(!t0)t0=now+frame_us-fdue*(uint64_t)frame_us; /* one picture of slack for the decoder */
-        at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
-        lag=now>at&&now<=at+200000?now-at:0;
-        if(now>at+20000){late++; if(now>at+200000){t0+=now-at+frame_us; now=at;}} else while(time_us_64()<at){watchdog_update(); stream_poll();}
-        static int pfw,pfh;
-        if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
-            pfw=fw; pfh=fh;
-            cover=is_music&&fw==fh;
-            if((long)fw*LCD_H>(long)fh*LCD_W){dw=LCD_W; dh=(int)((long)LCD_W*fh/fw);} else {dh=LCD_H; dw=(int)((long)LCD_H*fw/fh);}
-            dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>LCD_W)dw=LCD_W;
-            px0=(LCD_W-dw)/2; py0=(LCD_H-dh)/2;
-            for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
-            if(has_thumb&&dw==LCD_W){has_thumb=0; rect(0,0,LCD_W,py0,UI_PAPER); rect(0,py0+dh,LCD_W,LCD_H-py0-dh,UI_PAPER);} /* black round it; the picture stays till the video covers it */
-            else lcd_bar(0,1,0); /* black round it; wipes the loading words */
-            osd_on=0; hinted=0;
-        }
-        clock_line(); frozen=want_pause; /* about to pause: the decoder must leave this picture alone */
-        if(!cover||dirty){ /* a cover does not move: only when the clock or the controls change */
-            uint64_t from=time_us_64(); frame();
-            unsigned us=time_us_64()-from; total+=us; if(us>worst)worst=us;
-        }
-        if(dirty){paint_sides(); dirty=0;}
-        if(frozen){want_pause=0; pause_play(); frozen=0;}
-        static uint64_t told; /* twice a second, unseen: which moment is on the screen, for the computer's sound */
-        uint64_t a=time_us_64(); if(a-told>500000){told=a; printf("\033]7777;t;%u\007",(unsigned)(fdue*(uint64_t)frame_us/1000));}
-        srow=0; __dmb(); qr++; __sev();
-        if(stalled){stalled=0; status(""); osd_open();}
-        keys();
-        if(!total&&!n){printf("heap free %u\n",(unsigned)mallinfo().fordblks); ram_say();}
-        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); ram_say(); mark=now;n=late=worst=total=0;}
     }
+    if(direct){
+        if(!take(words)){trouble("not a YouTube video link"); return PLAT_EINVAL;}
+        query[0]=0; lcd_bar(0,1,0);
+        int how=play_video(-1);
+        if(how!=A_SEARCH||!ask_words())goto out;
+    }else{
+        snprintf(query,sizeof query,"%s",words);
+        if(!query[query[0]==2]&&!ask_words())goto out;
+    }
+    for(;;){
+        act=A_NONE;
+        if(search){
+            static char was[sizeof query]; static int was_page;
+            load_end(); lcd_bar(0,1,0); grid_wait(0);
+            if(search_page()){snprintf(was,sizeof was,"%s",query); was_page=qpage;}
+            else{
+                if(act==A_QUIT)break;
+                if(!act)trouble(os->wifi_state()==PLAT_WIFI_UP?"nothing found":"no Wi-Fi");
+                if(list[0]){strcpy(query,was); qpage=was_page;} /* the one on screen before */
+                else if(!ask_words())break;
+                else continue;
+            }
+            search=0;
+        }
+        int r=browse(&cell);
+        if(r<0)break;
+        if(r==G_SEARCH){search=1; continue;}
+        if(r!=G_PLAY)continue;
+        int how=songs?play_songs(cell):play_video(cell);
+        if(how==A_QUIT)break;
+        if(how==A_SEARCH&&ask_words())search=1;
+        if(how==A_ABOUT){ music_into(about=='a'?7:14,vid,11,about=='a'?title:by); search=1; }
+    }
+out:
+    if(songs){
+        sound_play(0); sound_drop(); shut();
+        if(mode.volume!=volume_was){char d=(char)('0'+mode.volume); os->save("/.music",&d,1);}
+    }else{os->core1_stop(); shut(); os->speed(0);}
+    load_end();
+    return PLAT_OK;
 }
+
+#ifdef __arm__ /* what the C library asks for: no heap, no files */
+void *_sbrk(ptrdiff_t n){(void)n; return (void *)-1;}
+void __assert_func(const char *f,int l,const char *fn,const char *what){(void)f;(void)l;(void)fn;(void)what; for(;;);}
+void *memalign(size_t a,size_t n){(void)a;(void)n; return NULL;}
+void __aeabi_unwind_cpp_pr0(void){} /* setjmp asks for it */
+#endif
+
+APP("play","videos, songs, pictures",run);

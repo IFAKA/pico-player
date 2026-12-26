@@ -1,7 +1,8 @@
-/* Mac check of the video app (video_test.py runs it): video.c as built for the Pico, on a pretend picoos.
- *   ./video_test VIDEO.mp4 COVER.jpg OUTDIR "words" "MS:KEY ..."
+/* Mac check of `play` (video_test.py and music_test.py run it): play.c as built for the Pico, on a pretend picoos.
+ *   ./play_test MEDIA.mp4|.m4a PICTURE.jpg OUTDIR "words" "MS:KEY ..." > heard.s16
  * A key is pressed MS pretend milliseconds after the one before it. KEY: a letter, sp, enter, esc, shot (the screen is
- * written to OUTDIR/N.ppm), gone / back (the headphones), none (no headphones saved). Requests are written to stderr. */
+ * written to OUTDIR/N.ppm), count (pictures shown so far), gone / back (the headphones), none (no headphones saved).
+ * Requests are written to stderr, what the headphones got to stdout. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,8 +12,31 @@
 #include "plat.h"
 #include "sound.h"
 
-static unsigned now; static unsigned char fb[240][320][2];
-static void clock_to(unsigned t){ now=t; if(now>600000){fprintf(stderr,"hang\n"); exit(1);} }
+static unsigned now,ticked; static unsigned char fb[240][320][2];
+#define FIFO 8192
+static int16_t fifo[FIFO*2]; static unsigned waiting_n,played,owed; static int playing,state=SOUND_NONE,no_phones;
+static void clock_to(unsigned t){
+    now=t; if(now>600000){fprintf(stderr,"hang\n"); exit(1);}
+    for(;ticked+10<=now;ticked+=10){
+        if(!playing||state!=SOUND_READY){continue;}
+        owed+=441; unsigned n=owed/128*128; owed%=128; if(n>waiting_n)n=waiting_n;
+        fwrite(fifo,4,n,stdout); memmove(fifo,fifo+2*n,(waiting_n-n)*4); waiting_n-=n; played+=n;
+    }
+}
+static void s_start(void *m,int size){ if(size<32768){fprintf(stderr,"speaker too small\n"); exit(1);} memset(m,0,(size_t)size); state=no_phones?SOUND_NONE:SOUND_READY; }
+static int s_state(void){return state;}
+static const char *s_name(void){return "Test";}
+static void s_play(int on){playing=on;}
+static void s_drop(void){waiting_n=played=owed=0;}
+static uint32_t s_played(void){return played;}
+static void s_poll(void){}
+static void s_volume(int p){fprintf(stderr,"volume %d\n",p);}
+static int s_room(void){return (int)(FIFO-waiting_n)/128*128;}
+static void s_write(const int16_t *lr,int n){
+    if(n>s_room()){fprintf(stderr,"wrote more than fits\n"); exit(1);}
+    memcpy(fifo+2*waiting_n,lr,(size_t)n*4); waiting_n+=(unsigned)n;
+}
+
 static unsigned frames; static void count(void){fprintf(stderr,"frames %u\n",frames);}
 static const char *script; static unsigned key_at; static int pending,shots; static const char *outdir;
 static void shot(void){
@@ -27,16 +51,17 @@ static void next_key(void){ /* the next one that is due becomes `pending` */
         if(sscanf(script," %u:%15s%n",&ms,word,&used)<2)return;
         if(now<key_at+ms)return;
         key_at+=ms; script+=used; fprintf(stderr,"key %s at %u\n",word,now);
-        if(!strcmp(word,"shot"))shot(); else if(!strcmp(word,"count"))count(); else{
+        if(!strcmp(word,"shot"))shot(); else if(!strcmp(word,"count"))count(); else if(!strcmp(word,"gone"))state=SOUND_GONE; else if(!strcmp(word,"back"))state=SOUND_READY; else{
             pending=!strcmp(word,"sp")?' ':!strcmp(word,"enter")?'\r':!strcmp(word,"esc")?27:word[0];
             nbytes=atbyte=0;
         }
     }
 }
+static unsigned step=8; /* songs look at the clock less often */
 static int c_key_ready(int ms){ for(int i=0;;i++){next_key(); if(pending)return 1; if(i>=ms)return 0; clock_to(now+1);} }
 static int c_read_key(void){ if(!c_key_ready(600000))return KEY_EOF; int k=pending; pending=0; return k=='\r'?KEY_ENTER:k; }
 static int c_read_byte(int ms){ if(!c_key_ready(ms<0?600000:ms))return -1; int k=pending; pending=0; return k; }
-static unsigned c_millis(void){static unsigned k; if(!(++k%8))clock_to(now+1); return now;} /* time passes for a loop that only looks at it */
+static unsigned c_millis(void){static unsigned k; if(!(++k%step))clock_to(now+1); return now;} /* time passes for a loop that only looks at it */
 static void c_sleep(unsigned ms){usleep(100); clock_to(now+ms);}
 static int c_wifi(void){return PLAT_WIFI_UP;}
 static void c_screen(int on){(void)on;}
@@ -70,14 +95,21 @@ static int c_open(const char *host,int port,int secure,const struct root *roots,
 static int row(char *o,int max,const char *title,const char *id){
     return snprintf(o,(size_t)max,"{\"compactVideoRenderer\":{\"videoId\":\"%s\",\"title\":{\"runs\":[{\"text\":\"%s\"}]},\"lengthText\":{\"runs\":[{\"text\":\"0:20\"}]},\"shortBylineText\":{\"runs\":[{\"text\":\"Chan\"}]}}}",id,title);
 }
+static int song_row(char *o,int max,const char *title,const char *id){
+    return snprintf(o,(size_t)max,"{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"%s\"}]}}},"
+        "{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Band\"},{\"text\":\" \\u2022 \"},{\"text\":\"Disc\"},{\"text\":\" \\u2022 \"},{\"text\":\"0:08\"}]}}}],"
+        "\"playlistItemData\":{\"videoId\":\"%s\"}}}",title,id);
+}
 static void answer(void){
     char line[200]; snprintf(line,sizeof line,"%.*s",(int)strcspn(req,"\r"),req); fprintf(stderr,"%s\n",line);
     at=0; answered=1; body=NULL; body_len=0; req_len=0;
     if(strstr(line,"/search")){
-        char j[4096]; int n=snprintf(j,sizeof j,"{\"a\":[");
-        n+=row(j+n,(int)sizeof j-n,"First Video","AAAAAAAAAAA"); j[n++]=',';
-        n+=row(j+n,(int)sizeof j-n,"Second Video","BBBBBBBBBBB"); j[n++]=',';
-        n+=row(j+n,(int)sizeof j-n,"Third Video","CCCCCCCCCCC"); snprintf(j+n,sizeof j-n,"]}");
+        char j[4096]; int songs=strstr(req,"Host: music.youtube.com")!=NULL;
+        int (*r)(char *,int,const char *,const char *)=songs?song_row:row;
+        int n=snprintf(j,sizeof j,"{\"a\":[");
+        n+=r(j+n,(int)sizeof j-n,songs?"First Song":"First Video","AAAAAAAAAAA"); j[n++]=',';
+        n+=r(j+n,(int)sizeof j-n,songs?"Second Song":"Second Video","BBBBBBBBBBB"); j[n++]=',';
+        n+=r(j+n,(int)sizeof j-n,songs?"Third Song":"Third Video","CCCCCCCCCCC"); snprintf(j+n,sizeof j-n,"]}");
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n%s",j);
     }else if(strstr(line,"/resource/")){
         char j[4096]; int n=0;
@@ -86,10 +118,10 @@ static void answer(void){
     }else if(strstr(line,"x/ab/cd/ef/")){
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",jpg_len); body=jpg; body_len=jpg_len;
     }else if(strstr(line,"/player")){
-        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n{\"streamingData\":{\"adaptiveFormats\":[{\"itag\":160,\"url\":\"https://media.test/a.mp4\"}]}}");
+        reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\n\r\n{\"streamingData\":{\"adaptiveFormats\":[{\"itag\":160,\"url\":\"https://media.test/a.mp4\"},{\"itag\":140,\"url\":\"https://media.test/a.m4a\"}]}}");
     }else if(!strncmp(line,"GET /vi/",8)){
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",jpg_len); body=jpg; body_len=jpg_len;
-    }else if(!strncmp(line,"GET /a.mp4",10)){
+    }else if((!strncmp(line,"GET /a.mp4",10)||!strncmp(line,"GET /a.m4a",10))){
         const char *r=strstr(req,"Range: bytes="); size_t from=r?strtoul(r+13,NULL,10):0; if(from>song_len)from=song_len;
         fprintf(stderr,"from byte %zu\n",from);
         reply_len=(size_t)snprintf(reply,sizeof reply,"HTTP/1.1 206 Partial\r\nContent-Length: %zu\r\n\r\n",song_len-from); body=song+from; body_len=song_len-from;
@@ -113,6 +145,9 @@ static long c_recv(void *p,size_t n,int ms){
     clock_to(now+1); return (long)n;
 }
 static void c_close(void){open_=0;}
+static long c_load(const char *path,char *p,size_t n){(void)path;(void)p;(void)n; return PLAT_EIO;}
+static int c_save(const char *path,const void *p,size_t n){fprintf(stderr,"saved %s %.*s\n",path,(int)n,(const char *)p); return PLAT_OK;}
+
 static unsigned char *slurp(const char *path,size_t *n){
     FILE *f=fopen(path,"rb"); if(!f){perror(path); exit(2);}
     unsigned char *d=malloc(1<<22); *n=fread(d,1,1<<22,f); fclose(f); return d;
@@ -121,9 +156,13 @@ extern const struct guest app_head;
 int main(int argc,char **argv){
     if(argc<6)return 2;
     song=slurp(argv[1],&song_len); jpg=slurp(argv[2],&jpg_len); outdir=argv[3]; script=argv[5];
+    if(strstr(argv[1],".m4a"))step=4;
+    if(!strncmp(script,"none ",5)){no_phones=1; script+=5;}
     struct core core={.calls=CORE_CALLS,.write=c_write,.read_key=c_read_key,.key_ready=c_key_ready,.millis=c_millis,.sleep=c_sleep,.wifi_state=c_wifi,
         .screen=c_screen,.blit=c_blit,.link_open=c_open,.link_send=c_send,.link_recv=c_recv,.link_close=c_close,
-        .lend=c_lend,.core1_start=c_core1_start,.core1_stop=c_core1_stop,.read_byte=c_read_byte,.speed=c_speed,.window=c_window,.pixels=c_pixels};
+        .lend=c_lend,.core1_start=c_core1_start,.core1_stop=c_core1_stop,.read_byte=c_read_byte,.speed=c_speed,.window=c_window,.pixels=c_pixels,.load=c_load,.save=c_save,
+        .sound_start=s_start,.sound_state=s_state,.sound_name=s_name,.sound_play=s_play,.sound_drop=s_drop,.sound_played=s_played,
+        .sound_poll=s_poll,.sound_volume=s_volume,.sound_room=s_room,.sound_write=s_write};
     int r=app_head.run(&core,argv[4]);
     c_core1_stop(); count(); fprintf(stderr,"end %d at %u\n",r,now); shot(); return 0;
 }

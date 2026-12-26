@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The video app on the Mac:  python3 video_test.py [-DOS=PATH_TO_PICOOS]     needs cc and ffmpeg"""
+"""Videos and pins of `play` on the Mac:  python3 video_test.py [-DOS=PATH_TO_PICOOS]     needs cc and ffmpeg"""
 import re, subprocess, sys
 from pathlib import Path
 
@@ -14,7 +14,7 @@ def sh(*cmd):
 
 OUT.mkdir(parents=True, exist_ok=True)
 sh("cc", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-DARMV8", "-DDISABLE_MULTI", "-DPICO_BUILD", "-DHOSTLOG", "-I", OS + "/src",
-   "-I", HERE, "-I", HERE / "dec", "-o", OUT / "video_test", HERE / "video_test.c", HERE / "video.c",
+   "-I", HERE, "-I", HERE / "dec", "-o", OUT / "play_test", HERE / "play_test.c", HERE / "play.c",
    HERE / "ithread_stub.c", *sorted((HERE / "dec").glob("*.c")), OS + "/src/roots.c", "-lm", "-lpthread")
 sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=256x144:rate=30:duration=20", "-c:v", "libx264",
    "-profile:v", "main", "-level", "1.2", "-pix_fmt", "yuv420p", "-b:v", "80k", "-x264-params", "ref=1:bframes=2:b-pyramid=0:weightp=0", "-g", "60", "-movflags",
@@ -24,7 +24,7 @@ sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=120x90:dura
 sh("sh", "-c", "magick -size 236x354 plasma:fractal ppm:- | cjpeg -progressive -quality 80 > '%s'" % (OUT / "pin.jpg"))
 
 def app(keys, words="cats", video=OUT / "one.mp4", picture=OUT / "cover.jpg"):
-    r = sh(OUT / "video_test", video, picture, OUT, words, keys)
+    r = sh(OUT / "play_test", video, picture, OUT, words, keys)
     return r.stderr.decode()
 
 def frames(log):
@@ -74,6 +74,17 @@ def test_the_youtube_clip():
     head.write_bytes(clip.read_bytes()[:200000])
     log = app("2000:enter 6000:shot 100:q", video=head)
     assert frames(log)[-1] > 60, log
+
+def test_music_with_no_headphones_plays_with_its_sound_on_the_computer():
+    log = app("none 2000:enter 4000:count 100:q", "\x02band")
+    assert "Host: music" not in log and "connect music.youtube.com" in log and "mac snd;https://music.youtube.com/watch?v=AAAAAAAAAAA" in log and frames(log)[0] > 60, log
+
+def test_a_pin_of_more_than_64_kb_is_shown_at_full_size():
+    big = OUT / "big.jpg"
+    sh("sh", "-c", "magick -seed 1 -size 736x1104 plasma:fractal ppm:- | cjpeg -progressive -quality 82 > '%s'" % big)
+    assert 64 * 1024 < big.stat().st_size < 136 * 1024, big.stat().st_size
+    log = app("2000:enter 6000:shot 100:q", "\x03cats", picture=big)
+    assert "GET /736x/" in log and "GET /474x/" not in log and "end 0" in log, log
 
 def test_pins_grid_one_picture_and_back():
     log = app("2000:shot 100:enter 2000:shot 100:f 1000:l 1000:shot 100:b 1000:n 1000:q", "\x03cats", picture=OUT / "pin.jpg")

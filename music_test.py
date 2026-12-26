@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The `music` app on the Mac:  python3 music_test.py [-DOS=PATH_TO_PICOOS]     needs cc and ffmpeg"""
+"""Songs of `play` on the Mac:  python3 music_test.py [-DOS=PATH_TO_PICOOS]     needs cc and ffmpeg"""
 import array, os, re, subprocess, sys
 from pathlib import Path
 
@@ -13,15 +13,16 @@ def sh(*cmd):
     return r
 
 OUT.mkdir(parents=True, exist_ok=True)
-sh("cc", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-I", OS + "/src", "-I", HERE, "-o", OUT / "music_test",
-   HERE / "music_test.c", HERE / "music.c", OS + "/src/roots.c", "-lm")
+sh("cc", "-O1", "-g", "-w", "-fsanitize=address,undefined", "-DARMV8", "-DDISABLE_MULTI", "-DPICO_BUILD", "-DHOSTLOG", "-I", OS + "/src",
+   "-I", HERE, "-I", HERE / "dec", "-o", OUT / "play_test", HERE / "play_test.c", HERE / "play.c",
+   HERE / "ithread_stub.c", *sorted((HERE / "dec").glob("*.c")), OS + "/src/roots.c", "-lm", "-lpthread")
 sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=8", "-ac", 2,
    "-c:a", "aac", "-b:a", "128k", "-frag_duration", "1000000", "-movflags",
    "+empty_moov+default_base_moof+global_sidx", OUT / "one.m4a")
 sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=120x90:duration=1", "-frames:v", 1, "-pix_fmt", "yuvj420p", OUT / "cover.jpg")
 
 def app(keys, words="\x02band"):
-    r = sh(OUT / "music_test", OUT / "one.m4a", OUT / "cover.jpg", OUT, words, keys)
+    r = sh(OUT / "play_test", OUT / "one.m4a", OUT / "cover.jpg", OUT, words, keys)
     return array.array("h", r.stdout), r.stderr.decode()
 
 def seconds(pcm):
@@ -66,10 +67,6 @@ def test_headphones_gone_and_back():
 def test_search_box():
     _, log = app("500:shot 100:a 100:b 100:enter 2000:q", "")
     assert "/search" in log and "end 0" in log, log
-
-def test_no_headphones_ends_at_once():
-    _, log = app("none")
-    assert "end -" in log and "connect" not in log, log
 
 failed = 0
 for name, f in list(globals().items()):
