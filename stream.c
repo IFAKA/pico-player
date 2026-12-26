@@ -264,8 +264,8 @@ static void save_list(void){ /* what the grid shows again: "RET2", the page digi
 }
 /* repeat, shuffle and the volume live in a watchdog register: they outlive a restart and last until power off */
 #define MODES (watchdog_hw->scratch[2]) /* bits 0..1: 0 off, 1 this song, 2 this page; bit 2: shuffle; 3..6: volume; from 8: the shuffled order */
-int stream_volume(int step){ /* of the headphones: 0..100 by tens; the first song starts at 50, not at full */
-    int v=MODES>>3&15; v=(v?v-1:5)+step; v=v<0?0:v>10?10:v;
+int stream_volume(int step){ /* of the headphones: 0..100 by tens; the first song starts at 20: loud headphones hurt */
+    int v=MODES>>3&15; v=(v?v-1:2)+step; v=v<0?0:v>10?10:v;
     MODES=(MODES&~0x78u)|(unsigned)(v+1)<<3; sound_volume(v*10); return v*10;
 }
 #define GO_ON_MAGIC 0x676f6f6eu /* in watchdog scratch 3: after this search, play its first song */

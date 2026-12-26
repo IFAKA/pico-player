@@ -398,15 +398,15 @@ static void clock_line(void){ /* once per picture: the controls hide when their 
     if(time_us_64()>osd_until){osd_on=0; dirty=1; return;}
     if(shown_ms()/1000!=lastsec)osd_update(shown_ms());
 }
+static const char *volume_line(int step){ static char b[40]; snprintf(b,sizeof b,"volume %d    - quieter   = louder",stream_volume(step)); return b; }
 static void leave_keys(int c){ /* the keys that end the player */
+    if(c=='+')c='=';
     if(c=='q')back_to_os();
     if(c=='n'){ if(song_on)song_move=1; else stream_next(); }
     if(c=='p'){ if(song_on)song_move=-1; else stream_prev(); }
     if(c=='r'||c=='s')status(stream_mode(c));
     if((c=='-'||c=='=')&&!song_on)printf("\033]7777;v;%c\007",c=='-'?'-':'+');
-    if((c=='-'||c=='=')&&song_on){
-        char note[16]; snprintf(note,sizeof note,"VOLUME %d",stream_volume(c=='-'?-1:1)); status(note);
-    }
+    if((c=='-'||c=='=')&&song_on)status(volume_line(c=='-'?-1:1));
     if(song_on&&c==9)status("no list while a song plays here: b goes to it");
     if(can_return&&(c=='a'||c=='i'))stream_about(c);
     if(can_return&&c=='b')back_to_list();
@@ -459,11 +459,11 @@ static const char *song_line(int s){
     if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)!=CYW43_LINK_UP&&(s==SONG_BUFFERING||s==SONG_LOADING))return "no network";
     if(s==SONG_CONNECTING){snprintf(b,sizeof b,"connecting to %.30s",sound_name()); return b;}
     if(s==SONG_GONE){snprintf(b,sizeof b,"%.20s is not there: switch it on, then space",sound_name()); return b;}
-    return s==SONG_LOADING?"loading":s==SONG_BUFFERING?"buffering":s==SONG_PAUSED?"paused":"";
+    return s==SONG_LOADING?"loading":s==SONG_BUFFERING?"buffering":s==SONG_PAUSED?"paused":s==SONG_PLAYING?volume_line(0):"";
 }
 static void song_start(void){ /* core 1 from the song's first byte */
     want=0; parked=0; ended=0; fpos=0; is_song=0; segs=0; totalms=0; setlen=0;
-    sound_drop(); sound_play(1); song_begin(pictures+SONG_AT,now_ms());
+    sound_drop(); song_begin(pictures+SONG_AT,now_ms());
     multicore_launch_core1_with_stack(song_core1,stack1,sizeof stack1);
 }
 static void song_run(void){ /* a song on the headphones: the screen, the keys, and the next one without a restart */
@@ -473,12 +473,13 @@ static void song_run(void){ /* a song on the headphones: the screen, the keys, a
     for(;;){
         watchdog_update(); stream_poll(); sound_poll(); if(paused)stream_idle();
         keys();
+        sound_play(song_flows(ended)&&!paused);
         int s=song_state(ended,paused,now_ms());
         if(want_pause){
             want_pause=0;
             if(s==SONG_GONE){ /* try the headphones again, from where it was */
                 int at=(int)song_ms(),size; void *mem=song_speaker(&size); song_park(); sound_start(mem,size); song_seek(at);
-            }else{paused=!paused; sound_play(!paused);}
+            }else paused=!paused;
             s=song_state(ended,paused,now_ms()); shown=-1;
         }
         if(s==SONG_BROKEN){song_say("cannot play this song"); sleep_ms(3000); watchdog_update(); back_after_error();}

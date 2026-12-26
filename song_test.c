@@ -31,9 +31,13 @@ void sound_write(const int16_t *lr,int n){
 }
 
 static const unsigned char *in; static size_t in_len,fpos; static int want,all_in;
+static unsigned dry,first; /* moments with nothing to play while it plays; what waited at the start */
 static const char *scenario; static unsigned stall_left; static int did,seen[8],seeking;
+static int paused;
 static void tick(void){ /* core 0, once every 10 ms */
-    static int last=-1; extern int look(void); int s=look();
+    static int last=-1; extern int look(void),flows(void); int s=look();
+    sound_play(flows()&&!paused);
+    if(playing&&!paused&&!all_in&&!waiting_n)dry++; if(playing&&!first)first=waiting_n;
     if(s!=last){fprintf(stderr,"state %d at %u\n",s,now); last=s;}
     seen[s]++;
     speaker_tick();
@@ -56,14 +60,14 @@ static void keep(void){
     if(!strcmp(scenario,"long")&&k==50){static const char junk[sizeof song->rec]; if(song_put(junk,sizeof junk)){fprintf(stderr,"wrote past the record\n"); exit(1);}}
     song_keep();
 }
-static int paused;
+int flows(void){return song_flows(all_in);}
 int look(void){return song_state(all_in,paused,now);}
 static int song_wait(void){
     tick();
     if(!strcmp(scenario,"pause")&&!did&&played>44100){
-        did=1; paused=1; sound_play(0); uint32_t at=played; for(int i=0;i<200;i++)tick();
+        did=1; paused=1; uint32_t at=played; for(int i=0;i<200;i++)tick();
         if(played!=at){fprintf(stderr,"played while paused\n"); exit(1);}
-        paused=0; sound_play(1);
+        paused=0;
     }
     if(!strcmp(scenario,"gone")&&!did&&played>44100){did=1; state=SOUND_GONE; for(int i=0;i<100;i++)tick(); state=SOUND_READY;}
     if(!strcmp(scenario,"seek")&&!did&&played>22050){did=seeking=1; want=1; return 0;}
@@ -84,7 +88,7 @@ static void play_one(void){
     }
     all_in=1;
     for(;;){int s=look(); if(s==SONG_ENDED||s==SONG_BROKEN)break; tick();}
-    fprintf(stderr,"end state %d position %u ms at %u\n",look(),song_ms(),now);
+    fprintf(stderr,"waited at the start: %u, dry %u\n",first,dry); fprintf(stderr,"end state %d position %u ms at %u\n",look(),song_ms(),now);
 }
 int main(int argc,char **argv){
     if(argc<3)return 2;

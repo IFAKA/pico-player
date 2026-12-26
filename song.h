@@ -14,6 +14,7 @@ struct song {
     volatile int broken;
     volatile uint32_t written; /* samples given to the speaker since the last jump */
     uint32_t base_ms;          /* where in the song that jump went */
+    int most,hold;             /* the speaker's room when empty; not enough waits in it yet */
     uint32_t heard,moved;      /* sound_played() as last seen, and when it last moved (ms) */
 };
 static struct song *song;
@@ -23,7 +24,7 @@ static void song_jump(uint32_t ms,uint32_t now){ /* a start or a seek: core 1 is
     song->have=0; song->written=0; song->base_ms=ms; song->heard=0; song->moved=now;
 }
 static void song_begin(void *mem,uint32_t now){
-    song=mem; song->open=song->bad=song->broken=0; song_jump(0,now);
+    song=mem; song->open=song->bad=song->broken=0; song->most=sound_room(); song->hold=1; song_jump(0,now); /* the speaker is empty */
 }
 static int song_put(const void *p,unsigned n){
     if(song->broken)return 0;
@@ -44,6 +45,12 @@ static void song_keep(void){ /* a record is complete: first the config, then one
     sound_write(song->pcm,1024); song->written+=1024;
 }
 static uint32_t song_ms(void){ return song->base_ms+(uint32_t)(sound_played()*10ull/441); }
+/* 0 = hold the speaker: a start (or a new start, when nothing waits any more) with no reserve stutters. For core 0 */
+static int song_flows(int all_in){
+    int room=sound_room();
+    if(all_in||room<song->most*3/10)song->hold=0; else if(room==song->most)song->hold=1;
+    return !song->hold;
+}
 /* all_in: core 1 has read the whole file. now: a clock in ms */
 static int song_state(int all_in,int paused,uint32_t now){
     uint32_t p=sound_played(); if(p!=song->heard){song->heard=p; song->moved=now;}

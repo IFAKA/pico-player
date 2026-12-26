@@ -47,6 +47,10 @@ def test_next_song_without_a_restart():
     pcm, _ = play("plain", one, two)
     assert pcm == ref + ref2
 
+def test_starts_with_a_reserve():
+    _, log = play("plain", one)
+    assert int(re.search(r"waited at the start: (\d+)", log)[1]) > 4096 * 6 // 10, log
+
 def test_network_stall_is_silence_then_on():
     pcm, log = play("stall", one)
     assert pcm == ref and BUFFERING in states(log), log
