@@ -343,7 +343,7 @@ static int watch_one(int cell){
     if(phones)call_headphones();
     if(act)return act;
     int ears=phones&&sound_state()==SOUND_READY;
-    if(!ears)sound_say("snd");
+    if(!ears)sound_say("snd"); else tell("\033]7777;stop\007"); /* the computer may still play the one before */
     if(!online())return act?act:(trouble("no Wi-Fi"),A_FAILED);
     load_step(LCD_W*3/8); status("asking YouTube...");
     if(ears?!resolve_both():!resolve(160))return act?act:(trouble("YouTube said no"),A_FAILED);
