@@ -368,7 +368,11 @@ static uint32_t now_ms(void){return to_ms_since_boot(get_absolute_time());}
 static int film_again; /* try the headphones once more, from here */
 static int film_run; /* both play; else both wait until there is a picture and some sound */
 static unsigned film_holds; static int film_low; static uint64_t film_zero; /* for the report: the emptiest the speaker was; when the sound's 0 was, by the clock */ static const char *volume_line(int step),*song_line(int s);
-static void film_hold(void){ if(film_run){film_run=0; film_holds++; sound_play(0);} }
+static unsigned film_least=~0u; /* and the fewest bytes of sound that had arrived */
+static void film_hold(const char *why){
+    if(!film_run)return;
+    film_run=0; film_holds++; sound_play(0); printf("sound: stops, %s; %d of %d wait, %u bytes of sound and %u of picture here\n",why,fm.most-sound_room(),fm.most,turns_have(1),turns_have(0));
+}
 static void film_lose(void){ /* the picture goes on alone; a computer on the cable may play the sound */
     film_run=0; film=2; sound_play(0); printf("no sound here any more\n"); stream_sound();
 }
@@ -570,7 +574,7 @@ int main(void){
                 prof_print();
 #endif
                 printf("video ended\n"); stream_ended(); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
-            net(); keys(); if(time_us_64()-waited>250000)film_hold(); /* no picture: the sound waits for it */
+            net(); keys(); if(time_us_64()-waited>250000)film_hold("no picture"); /* no picture: the sound waits for it */
             static int calling; if(!hinted&&!calling&&film==1&&sound_state()==SOUND_LOOKING&&time_us_64()-waited>700000){calling=1; status(song_line(SONG_CONNECTING));}
             if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); status("BUFFERING"); stalled=1;}
         }
@@ -578,7 +582,7 @@ int main(void){
         __dmb(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
         uint64_t now=time_us_64(),at;
         if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
-        if(film_run&&film_dry()){film_hold(); continue;} /* no sound: the picture waits for it */
+        if(film_run&&film_dry()){film_hold("no sound"); continue;} /* no sound: the picture waits for it */
         if(film==1){
             uint64_t to=film_t0(); int64_t off=(int64_t)(to-t0);
             if(!film_run||off>100000||off<-100000)t0=to; else t0+=off/16;
@@ -588,10 +592,14 @@ int main(void){
         if(!t0)t0=now+frame_us-fdue*(uint64_t)frame_us; /* one picture of slack for the decoder */
         at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
         lag=now>at&&now<=at+(film_run?1000000:200000)?now-at:0;
-        int skip=0;
-        if((int64_t)(now-at)>20000){late++; if(film_run){static int in_a_row; skip=now>at+2*frame_us&&++in_a_row%4; if(now>at+250000)film_hold();} else if(now>at+200000){t0+=now-at+frame_us; now=at;}}
+        int skip=0,behind=0;
+        if((int64_t)(now-at)>20000){late++; watchdog_update(); stream_poll(); /* late or not, the next pieces must be asked for */ if(film_run){behind=now>at+2*frame_us; if(now>at+250000)film_hold("late picture");} else if(now>at+200000){t0+=now-at+frame_us; now=at;}}
         else for(int64_t left;(left=(int64_t)(at-time_us_64()))>0;){watchdog_update(); stream_poll(); film_tick(left);}
         film_tick(0);
+        if(film==1){ /* late, or little sound waits: this picture is not drawn, but one of four always is */
+            static int in_a_row; skip=(behind||(film_run&&fm.most-sound_room()<fm.most/4))&&++in_a_row%4;
+            if(film_run&&turns_have(1)<film_least)film_least=turns_have(1);
+        }
         static int pfw,pfh;
         if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
             pfw=fw; pfh=fh;
@@ -617,6 +625,6 @@ int main(void){
         if(stalled){stalled=0; status(""); osd_open();}
         keys();
         if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
-        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); if(film)printf("sound: moment %u ms, picture %u ms, waits %d of %d, held %u times, not drawn %u, heard after %d ms, least waiting %d, behind the clock %d ms, %u bytes wait, radio left alone %u us at most\n",(unsigned)film_ms(),(unsigned)(fdue*(uint64_t)frame_us/1000),fm.most-sound_room(),fm.most,film_holds,undrawn,sound_delay(),fm.most-film_low,(int)((int64_t)(now-film_zero)/1000)-(int)film_ms(),turns_have(1),(unsigned)film_gap); film_low=film_gap=0; mark=now;n=late=worst=total=0;}
+        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); if(film)printf("sound: moment %u ms, picture %u ms, waits %d of %d, held %u times, not drawn %u, heard after %d ms, least waiting %d, behind the clock %d ms, %u bytes wait (least %u), radio left alone %u us at most\n",(unsigned)film_ms(),(unsigned)(fdue*(uint64_t)frame_us/1000),fm.most-sound_room(),fm.most,film_holds,undrawn,sound_delay(),fm.most-film_low,(int)((int64_t)(now-film_zero)/1000)-(int)film_ms(),turns_have(1),film_least,(unsigned)film_gap); film_low=film_gap=0; film_least=~0u; mark=now;n=late=worst=total=0;}
     }
 }
