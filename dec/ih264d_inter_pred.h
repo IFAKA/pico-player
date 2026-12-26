@@ -53,7 +53,7 @@
 //#define PRED_BUFFER_WIDTH   24
 //#define PRED_BUFFER_HEIGHT  21
 #define PRED_BUFFER_WIDTH   24*2
-#define PRED_BUFFER_HEIGHT  24*2
+#define PRED_BUFFER_HEIGHT  24
 
 void ih264d_fill_pred_info(WORD16 *pi2_mv,WORD32 part_width,WORD32 part_height, WORD32 sub_mb_num,
                            WORD32 pred_dir,pred_info_pkd_t *ps_pred_pkd,WORD8 i1_buf_id,

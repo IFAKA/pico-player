@@ -1,8 +1,9 @@
 /* AAC-LC (ISO 14496-3) decoder for songs: one or two channels, one raw_data_block in, 1024 samples per channel out.
- * No heap, float only, no library calls while decoding; what can be calculated is calculated at aac_open.
+ * No heap, float only, no library calls while decoding; its tables of numbers (aac_tables.h) stay in flash.
  * The includer gives nothing: int aac_open(a, AudioSpecificConfig, bytes), int aac_frame(a, block, bytes, out).
  * Every index and length from the stream is checked: it comes from the network. */
 #include <string.h>
+#include "aac_tables.h"
 
 enum { AAC_BAD=-1, AAC_UNSUPPORTED=-2 };
 /* how often each tool was met, for the tests only */
@@ -29,11 +30,6 @@ struct aac {
     struct aac_ch ch[2];
     float spec[2][1024],over[2][1024],work[1024];
     unsigned char prev_shape[2];
-    float longwin[2][1024],shortwin[2][128];          /* rising halves: sine, Kaiser-Bessel */
-    float pre[512*2],post[512*2],fft[256*2];          /* twiddles of the long transform */
-    float pre_s[64*2],post_s[64*2];                   /* and of the short one */
-    float tns_sin[24];                                /* 3 bit values, then 4 bit values */
-    float pow43[256];
     unsigned noise_seed[128];                         /* left channel's noise, for a correlated right one */
 };
 
@@ -136,16 +132,8 @@ static int huff(struct aac_bits *b,int book){ /* the next symbol of a code book:
     return -1; /* not reached: the books are complete */
 }
 
-/* ---- calculated tables ---- */
-static void turn(float t,float *c,float *s){ /* cosine and sine of t whole turns, t >= 0 */
-    int q=(int)(t*4+.5f);
-    float r=(t-(float)q*.25f)*6.2831853f,r2=r*r;
-    float sn=r*(1-r2/6*(1-r2/20*(1-r2/42*(1-r2/72))));
-    float cs=1-r2/2*(1-r2/12*(1-r2/30*(1-r2/56*(1-r2/90))));
-    switch(q&3){case 0:*c=cs;*s=sn;break; case 1:*c=-sn;*s=cs;break; case 2:*c=-cs;*s=-sn;break; default:*c=sn;*s=-cs;}
-}
-static float pow43(const struct aac *a,unsigned v){ /* v^(4/3) */
-    if(v<256)return a->pow43[v];
+static float pow43(unsigned v){ /* v^(4/3) */
+    if(v<256)return aac_tab.pow43[v];
     union{float f;unsigned u;}g={(float)v}; g.u=g.u/3+0x2a514067; /* about the cube root; Newton makes it exact */
     for(int i=0;i<3;i++)g.f=(2*g.f+(float)v/(g.f*g.f))*(1.f/3);
     return (float)v*g.f;
@@ -155,28 +143,6 @@ static float quarter_pow(int e){ /* 2^(e/4) */
     union{unsigned u;float f;}g={(unsigned)(127+(e>>2))<<23};
     return g.f*frac[e&3];
 }
-static void kbd_window(float *w,int half,float alpha){ /* Kaiser-Bessel derived, rising half */
-    float sum=0;
-    for(int pass=0;pass<2;pass++){
-        float run=0;
-        for(int p=0;p<=half;p++){
-            float x=(float)(2*p-half)/(float)half,arg=3.14159265f*alpha*__builtin_sqrtf(1-x*x>0?1-x*x:0);
-            float y=arg*arg*.25f,term=1,bessel=1;
-            for(int k=1;k<40;k++){term*=y/(float)(k*k); bessel+=term;}
-            run+=bessel;
-            if(pass&&p<half)w[p]=__builtin_sqrtf(run/sum);
-        }
-        sum=run;
-    }
-}
-static void transform_tables(float *pre,float *post,int m){
-    for(int k=0;k<m/2;k++){
-        float c,s;
-        turn((float)(4*k+1)/(float)(8*m),&c,&s); pre[2*k]=c; pre[2*k+1]=-s;
-        turn((float)k/(float)(2*m),&c,&s); post[2*k]=c/(float)m; post[2*k+1]=-s/(float)m;
-    }
-}
-
 int aac_open(struct aac *a,const unsigned char *asc,int n){
     if(n<2||n>64)return AAC_BAD;
     struct aac_bits b={asc,(unsigned)n,0};
@@ -187,20 +153,6 @@ int aac_open(struct aac *a,const unsigned char *asc,int n){
     if(overrun(&b))return AAC_BAD;
     memset(a,0,sizeof *a);
     a->channels=(int)chans; a->rate_index=(int)rate; a->seed=1;
-    for(int i=0;i<1024;i++){ float c; turn((float)(2*i+1)/8192,&c,&a->longwin[0][i]); }
-    for(int i=0;i<128;i++){ float c; turn((float)(2*i+1)/1024,&c,&a->shortwin[0][i]); }
-    kbd_window(a->longwin[1],1024,4); kbd_window(a->shortwin[1],128,6);
-    transform_tables(a->pre,a->post,1024); transform_tables(a->pre_s,a->post_s,128);
-    for(int i=0;i<256;i++){ float c,s; turn((float)i/512,&c,&s); a->fft[2*i]=c; a->fft[2*i+1]=-s; }
-    for(int i=0;i<24;i++){ /* TNS reflection coefficients: sin(value * pi / (steps -+ 1)) */
-        int bits=i<8?3:4,v=i<8?i:i-8; if(v>=1<<(bits-1))v-=1<<bits;
-        float steps=(float)((1<<bits)+(v>=0?-1:1)),c,s;
-        turn((float)(v<0?-v:v)/(2*steps),&c,&s); a->tns_sin[i]=v<0?-s:s;
-    }
-    a->pow43[1]=1;
-    for(unsigned v=2;v<256;v++){ union{float f;unsigned u;}g={(float)v}; g.u=g.u/3+0x2a514067;
-        for(int i=0;i<4;i++)g.f=(2*g.f+(float)v/(g.f*g.f))*(1.f/3);
-        a->pow43[v]=(float)v*g.f; }
     return 0;
 }
 
@@ -337,7 +289,7 @@ static int channel(struct aac_bits *b,const struct aac_bands *t,struct aac_ch *c
 /* runs body for every window w of band k of group g, with lo..hi the lines of the band */
 #define FOR_BANDS(c,swb) for(int g=0,win=0;g<(c)->groups;win+=(c)->glen[g],g++) for(int k=0,i=g*16;k<(c)->max_sfb;k++,i++)
 #define FOR_LINES(c,swb) for(int w=win;w<win+(c)->glen[g];w++) for(int j=w*128+(swb)[k];j<w*128+(swb)[k+1];j++)
-static void dequantize(struct aac *a,const struct aac_bands *t,struct aac_ch *c,float *spec){
+static void dequantize(const struct aac_bands *t,struct aac_ch *c,float *spec){
     const unsigned short *swb=c->seq==EIGHT_SHORT?t->sh:t->lo;
     for(int p=0;p<c->pulses;p++){
         float *x=&spec[c->pulse_at[p]],amp=(float)c->pulse_amp[p];
@@ -349,7 +301,7 @@ static void dequantize(struct aac *a,const struct aac_bands *t,struct aac_ch *c,
         float gain=quarter_pow(c->sf[i]-100);
         FOR_LINES(c,swb){
             float x=spec[j];
-            if(x!=0){ float y=pow43(a,(unsigned)(x<0?-x:x))*gain; spec[j]=x<0?-y:y; }
+            if(x!=0){ float y=pow43((unsigned)(x<0?-x:x))*gain; spec[j]=x<0?-y:y; }
         }
     }
     if(c->pulses){ /* a pulse above the last coded band is nothing */
@@ -395,7 +347,7 @@ static void stereo(struct aac *a,const struct aac_bands *t,int mask,const unsign
     }
 }
 /* temporal noise shaping: an all-pole filter along the frequency lines */
-static void tns(struct aac *a,const struct aac_bands *t,const struct aac_ch *c,float *spec){
+static void tns(const struct aac_bands *t,const struct aac_ch *c,float *spec){
     int is_short=c->seq==EIGHT_SHORT,bands=is_short?t->nsh:t->nlo,limit=is_short?t->tns_sh:t->tns_lo;
     const unsigned short *swb=is_short?t->sh:t->lo;
     if(limit>c->max_sfb)limit=c->max_sfb;
@@ -410,7 +362,7 @@ static void tns(struct aac *a,const struct aac_bands *t,const struct aac_ch *c,f
         float lpc[13],tmp[13];
         for(int m=1;m<=order;m++){ /* reflection coefficients to filter taps */
             int v=f->coef[m-1];
-            float k=c->res4[win]?a->tns_sin[8+(v&15)]:a->tns_sin[v&7];
+            float k=c->res4[win]?aac_tab.tns_sin[8+(v&15)]:aac_tab.tns_sin[v&7];
             for(int i=1;i<m;i++)tmp[i]=lpc[i]+k*lpc[m-i];
             for(int i=1;i<m;i++)lpc[i]=tmp[i];
             lpc[m]=k;
@@ -427,8 +379,8 @@ static void tns(struct aac *a,const struct aac_bands *t,const struct aac_ch *c,f
 
 /* ---- the filter bank ---- */
 /* DCT-IV of m lines in x, in place, by a complex FFT of m/2 points; work holds m floats */
-static void dct4(const struct aac *a,float *x,float *work,int m){
-    const float *pre=m==1024?a->pre:a->pre_s,*post=m==1024?a->post:a->post_s;
+static void dct4(float *x,float *work,int m){
+    const float *pre=m==1024?aac_tab.pre:aac_tab.pre_s,*post=m==1024?aac_tab.post:aac_tab.post_s;
     int half=m/2;
     for(int k=0,r=0;k<half;k++){
         float re=x[2*k],im=x[m-1-2*k],c=pre[2*k],s=pre[2*k+1];
@@ -438,7 +390,7 @@ static void dct4(const struct aac *a,float *x,float *work,int m){
     for(int len=2;len<=half;len*=2){
         int stride=512/len;
         for(int j=0;j<len/2;j++){
-            float c=a->fft[2*j*stride],s=a->fft[2*j*stride+1];
+            float c=aac_tab.fft[2*j*stride],s=aac_tab.fft[2*j*stride+1];
             for(int p=j;p<half;p+=len){
                 float *u=work+2*p,*v=u+len,re=v[0]*c-v[1]*s,im=v[0]*s+v[1]*c;
                 v[0]=u[0]-re; v[1]=u[1]-im; u[0]+=re; u[1]+=im;
@@ -465,21 +417,21 @@ static void synthesis(struct aac *a,int ch,short *out,int stride){
     int prev=a->prev_shape[ch],cur=c->shape;
     a->prev_shape[ch]=c->shape;
     if(c->seq!=EIGHT_SHORT){
-        dct4(a,spec,a->work,1024);
+        dct4(spec,a->work,1024);
         for(int n=0;n<1024;n++){
-            float w=c->seq!=LONG_STOP?a->longwin[prev][n]:n<448?0:n<576?a->shortwin[prev][n-448]:1;
+            float w=c->seq!=LONG_STOP?aac_tab.longwin[prev][n]:n<448?0:n<576?aac_tab.shortwin[prev][n-448]:1;
             put_sample(out+n*stride,over[n]+unfold(spec,1024,n)*w);
         }
         for(int n=0;n<1024;n++){
-            float w=c->seq!=LONG_START?a->longwin[cur][1023-n]:n<448?1:n<576?a->shortwin[cur][575-n]:0;
+            float w=c->seq!=LONG_START?aac_tab.longwin[cur][1023-n]:n<448?1:n<576?aac_tab.shortwin[cur][575-n]:0;
             over[n]=unfold(spec,1024,1024+n)*w;
         }
         return;
     }
-    for(int i=0;i<8;i++)dct4(a,spec+128*i,a->work,128);
+    for(int i=0;i<8;i++)dct4(spec+128*i,a->work,128);
     for(int half=0;half<2;half++){ /* the eight windows reach from 448 to 1599: what is due now, then what is due next */
         for(int i=0;i<8;i++){
-            const float *rise=a->shortwin[i?cur:prev],*fall=a->shortwin[cur];
+            const float *rise=aac_tab.shortwin[i?cur:prev],*fall=aac_tab.shortwin[cur];
             for(int n=0;n<256;n++){
                 int at=448+128*i+n-1024*half;
                 if(at>=0&&at<1024)over[at]+=unfold(spec+128*i,128,n)*(n<128?rise[n]:fall[255-n]);
@@ -530,12 +482,12 @@ int aac_frame(struct aac *a,const unsigned char *in,int n,short *out){
     }
     if(got!=a->channels)return AAC_BAD;
     for(int ch=0;ch<got;ch++){
-        dequantize(a,t,&a->ch[ch],a->spec[ch]);
+        dequantize(t,&a->ch[ch],a->spec[ch]);
         noise(a,t,ch,common&&got==2?ms:0);
     }
     if(common)stereo(a,t,mask,ms);
     for(int ch=0;ch<got;ch++){
-        tns(a,t,&a->ch[ch],a->spec[ch]);
+        tns(t,&a->ch[ch],a->spec[ch]);
         synthesis(a,ch,out+ch,got);
     }
     return got;

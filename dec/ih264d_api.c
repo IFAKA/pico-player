@@ -1794,7 +1794,7 @@ WORD32 ih264d_allocate_static_bufs(iv_obj_t **dec_hdl, void *pv_api_ip, void *pv
 
 
 
-    size = MAX_REF_BUF_SIZE; /* Pico: only the upper half was ever used */
+    size = 16; /* only an address is kept in it: pictures made of fields would use it, and those are refused */
     pv_buf = pf_aligned_alloc(pv_mem_ctxt, 128, size);
     RETURN_IF((NULL == pv_buf), IV_FAIL);
     memset(pv_buf, 0, size);
@@ -1838,7 +1838,7 @@ WORD32 ih264d_allocate_static_bufs(iv_obj_t **dec_hdl, void *pv_api_ip, void *pv
     ps_dec->pu4_mbaff_wt_mat = pv_buf;
 
     size = sizeof(UWORD32) * 2 * 3
-                        * (MAX_FRAMES * MAX_FRAMES); /* frames only: 16 x 16 references */
+                        * (MAX_FRAMES * MAX_FRAMES); /* frames only: 8 x 8 references */
     pv_buf = pf_aligned_alloc(pv_mem_ctxt, 128, size);
     RETURN_IF((NULL == pv_buf), IV_FAIL);
     memset(pv_buf, 0, size);

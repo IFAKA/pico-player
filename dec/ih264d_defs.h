@@ -72,10 +72,10 @@
 #define MB_DISABLE_LEFT_EDGE          0x04
 
 /** Maximum number of reference pics */
-#define MAX_REF_BUFS    16 /* frames only: no field pictures on the Pico */
+#define MAX_REF_BUFS    8 /* frames only: no field pictures on the Pico; the RAM holds about 4 pictures */
 #define PICO_PIC_BUFS   8 /* pictures kept at once; the RAM holds about 4 at 144p */
 #define MAX_DISP_BUFS_NEW 64
-#define MAX_FRAMES              16
+#define MAX_FRAMES              8
 
 #define INVALID_FRAME_NUM       0x0fffffff
 #define GAP_FRAME_NUM           0x1fffffff
@@ -532,7 +532,7 @@ enum
 #define MAX_BITS_IN_FRAME_NUM     16
 #define MAX_BITS_IN_POC_LSB       16
 
-#define H264_MAX_REF_PICS         16
+#define H264_MAX_REF_PICS         8
 #define H264_MAX_REF_IDX          32
 #define MAX_WEIGHT_BIPRED_IDC     2
 #define MAX_CABAC_INIT_IDC        2
@@ -598,7 +598,7 @@ enum
 #define IS_LONG_TERM   2
 
 /** Defines for which field gets displayed first */
-#define MAX_FRAMES              16
+#define MAX_FRAMES              8
 #define INVALID_FRAME_NUM       0x0fffffff
 #define DO_NOT_DISP             254
 #define DISP_FLD_FIRST_UNDEF  0
