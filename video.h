@@ -282,7 +282,7 @@ static int watch(void){
         int behind=(int)(now-at);
         lag=behind>0&&behind<=(film_run?1000:200)?behind:0;
         if(film_run&&behind>(int)st.late)st.late=(unsigned)behind; /* MEASURING: how far the picture is behind the sound */
-        if(clocked){ if(film_run&&behind>250)film_hold(); }
+        if(clocked){ if(film_run&&behind>600)film_hold(); } /* up to there the picture catches up by leaving out, and the sound goes on */
         else if(behind>200)t0+=(unsigned)behind+frame_us/1000;
         for(int left;(left=(int)(at-os->millis()))>0&&(clocked||behind<=200);){pump(); film_tick(left); nap();}
         film_tick(0);
