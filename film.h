@@ -18,6 +18,7 @@ static struct {
     volatile int job; unsigned bytes;           /* a frame stands in pcm: 1 waiting to be made, 2 being made */
     uint32_t first; int most;                   /* the sample heard first since the last jump; the speaker's room when empty */
 } fm;
+static int film_peak; /* the loudest sample since the last report, of 32767 */
 static int film_job(void){ return __atomic_load_n(&fm.job,__ATOMIC_ACQUIRE); }
 static void film_begin(struct film *m){ free(fm.box); memset(&fm,0,sizeof fm); fm.m=m; fm.most=sound_room(); }
 static uint32_t film_ms(void){ return (uint32_t)(((unsigned long long)fm.first+sound_played())*10/441); }
@@ -93,7 +94,7 @@ static int film_do(void){ /* 1 something was done, 0 not now, -1 this is not a v
 }
 static int film_work(void){ /* either core: make the frame that waits, if there is one */
     int ready=1; if(film_job()!=1||!__atomic_compare_exchange_n(&fm.job,&ready,2,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
-    if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad))sound_write(fm.m->pcm,1024); else __atomic_store_n(&fm.broken,1,__ATOMIC_RELAXED);
+    if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad)){for(int i=0;i<2048;i+=4){int v=fm.m->pcm[i]; if(v<0)v=-v; if(v>film_peak)film_peak=v;} sound_write(fm.m->pcm,1024);} else __atomic_store_n(&fm.broken,1,__ATOMIC_RELAXED);
     __atomic_store_n(&fm.job,0,__ATOMIC_RELEASE); return 1;
 }
 static int film_step(void){ /* core 0 */
