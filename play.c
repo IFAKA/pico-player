@@ -38,7 +38,7 @@ static const struct core *os;
 #define LCD_H 240
 #define PICTURES 221184       /* the decoder's pictures; before that, grid.h's */
 #define NAL_MAX 18432         /* the biggest compressed picture seen at 144p is 16350 */
-#define ARENA (52*1024)       /* the decoder's other memory: what the borrowed memory does not hold */
+#define ARENA (56*1024)       /* the decoder's other memory: what the borrowed memory does not hold */
 #define THUMBS (132*1024)     /* grid.h's pictures; while a song plays, the song decoder's memory sits over the grid's */
 #define SPEAKER (48*1024)     /* what waits for the headphones */
 #define SONG_RING 24576u      /* a song's bytes, and the rows of a list */
