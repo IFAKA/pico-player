@@ -49,7 +49,7 @@ int main(int argc,char **argv){
         memcpy(buf,frame[k],(size_t)n);
         bend(buf,&n);
         unsigned char *exact=malloc((size_t)n); memcpy(exact,buf,(size_t)n); /* so a read past the end is seen */
-        short *room=malloc(sizeof(short)*1024u*(unsigned)ch);
+        short *room=malloc(sizeof(short)*2048u);
         if(aac_frame(&a,exact,n,room)>0)good++;
         free(exact); free(room);
     }

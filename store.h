@@ -11,6 +11,14 @@
 #define IN_FLASH(off) ((const unsigned char *)(XIP_BASE+(off)))
 extern int is_music; /* the address is a music.youtube.com one: sound first, the picture is the cover */
 extern int song_on;  /* headphones are paired: the song's sound is decoded here (song.h), not on the computer */
+extern int film;     /* 1: a video whose sound goes to the headphones, 2: it did, now it is silent here (film_lose) */
+void *film_memory(void **speaker,int *size); /* the sound decoder's and the speaker's, from the heap: 0 = none left */
+void film_free(void);
+#ifndef PIECE /* turns.h, for play.c: track 1 is the sound */
+#define PIECE 4096u
+int turns_over(int t); void turns_go(int t,unsigned byte); unsigned turns_have(int t),turns_at(int t); void turns_take(int t,void *to,unsigned n);
+int film_silent(void); /* the server gives no sound */
+#endif
 void *song_speaker(int *size);   /* what waits for the headphones lives in the part of pictures[] no song screen uses */
 void song_cover(const unsigned char *jpg,unsigned n);
 int stream_song_move(int how);   /* core 0, core 1 parked: 1 next, -1 previous, 0 it ran out. 1 = it is loading, 0 = there is none */

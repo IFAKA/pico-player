@@ -48,6 +48,8 @@ static char url[2400],host[128]; static const char *path; /* the address: first 
 #include "hardware/watchdog.h"
 #include "lcd.h"
 
+#define turns_on (film&&tk[0].ring) /* the two addresses are known: turns.h fetches */
+#define HERE (song_on||film==1) /* the sound is played here, not by the computer */
 #define RING 24576u /* more than TCP_WND: only consumed bytes are acknowledged, so it cannot overflow */
 _Static_assert(RING>=TCP_WND,"ring smaller than the TCP window");
 static unsigned char ring[RING]; static volatile unsigned rd,wr; static unsigned acked;
@@ -60,12 +62,14 @@ _Static_assert(sizeof url==YTP_URL,"url buffer");
 static int resolving,yres; /* 1 asking /player for the address of video vid, 2 asking /search for query, 3 the same for the song to play instead of vid; yres: 1 got it, -1 failed */
 static char vid[12],ask[12],query[100]; static int qpage;
 static char head[3584]; static unsigned hlen; static int body,tries;
-int is_music,song_on; char track_title[44],track_by[28],track_next[64];
+int is_music,song_on,film; char track_title[44],track_by[28],track_next[64];
 static int queued_now; /* this song came from the queue, not from the list */
+#define TURNS_MAIN
+#include "turns.h"
 static unsigned got,total; static absolute_time_t heard; unsigned stream_reconnects,spins,spun,memfull;
 
 static void loading_keys(void);
-static void idle(void){ cyw43_arch_poll(); if(song_on){watchdog_update(); sound_poll();} } /* while waiting for the network */
+static void idle(void){ cyw43_arch_poll(); if(HERE){watchdog_update(); sound_poll();} } /* while waiting for the network */
 static int pics,gridded,pinning; /* fetching a picture; showing the grid; Pinterest (pins.h) */
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list, or to picoos */
     load_end(); lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
@@ -111,6 +115,16 @@ static void drain(void){
 }
 static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
     if(!p){altcp_recv(c,NULL); altcp_err(c,NULL); pcb=NULL; if(altcp_close(c)){altcp_abort(c); return ERR_ABRT;} return ERR_OK;}
+    if(turns_on){
+        int r=0; for(struct pbuf *q=p;q&&!r&&!redir;q=q->next)r=turns_feed(q->payload,q->len);
+        if(r&&!redir){
+            printf("%s: %.*s\n",tn.turn?"sound":"picture",r>0?(int)strcspn(head,"\r"):6,r>0?head:"broken");
+            if(tn.turn)tk[1].off=1; /* the picture goes on without it */
+            else if(r<0||head[9]!='3'||!location())end("server said no");
+            redir=1;
+        }
+        heard=get_absolute_time(); altcp_recved(c,p->tot_len); pbuf_free(p); __sev(); return ERR_OK;
+    }
     if(resolving){
         for(struct pbuf *q=p;q&&!yres;q=q->next) yres=resolving==1?ytp_feed(q->payload,q->len):yts_feed(q->payload,q->len);
         altcp_recved(c,p->tot_len); pbuf_free(p); heard=get_absolute_time(); return ERR_OK;
@@ -140,8 +154,10 @@ static err_t received(void *a,struct altcp_pcb *c,struct pbuf *p,err_t e){
     if(skipped)altcp_recved(c,skipped);
     pbuf_free(p); __sev(); return ERR_OK;
 }
+static int up; /* turns.h may ask */
 static err_t connected(void *a,struct altcp_pcb *c,err_t e){
     int bad;
+    if(turns_on){up=1; heard=get_absolute_time(); return ERR_OK;}
     if(resolving){
         char *req=malloc(4096); if(!req)end("memory"); /* only the page and search asks: it ends the video, so no lwip callback error */
         int n=resolving==1?ytp_request(req,4096,ask):yts_request(req,4096,query);
@@ -158,7 +174,7 @@ static err_t connected(void *a,struct altcp_pcb *c,err_t e){
 static void broken(void *a,err_t e){pcb=NULL; heard=get_absolute_time(); printf("connection error %d\n",e);}
 static void resolved(const char *n,const ip_addr_t *i,void *a){if(i){ip=*i; found=1;}else found=-1;}
 static void start(void){ /* ask for everything from byte `got` on */
-    hlen=0; body=0; acked=wr; heard=get_absolute_time();
+    hlen=0; body=0; acked=wr; heard=get_absolute_time(); up=0; turns_again();
     if(!(pcb=altcp_tls_new(cfg,IPADDR_TYPE_V4)))end("TLS setup");
     mbedtls_ssl_set_hostname(altcp_tls_context(pcb),host);
     altcp_recv(pcb,received); altcp_err(pcb,broken);
@@ -185,9 +201,21 @@ static int rejoin(void){ /* 1 = the Wi-Fi was lost, and joining it again is on i
     }
     printf("joining the Wi-Fi again (link %d)\n",link); return 1;
 }
+static int turns_poll(void){ /* 1 = all is well */
+    if(turns_over(0)&&!over){over=1; __sev();}
+    if(pcb&&up&&!tn.asked){
+        char tail[200]; int t=turns_next(tail,sizeof tail,host); heard=get_absolute_time();
+        if(t<0)return 1; /* the rings are full: silence is ours */
+        const char *p=t?tk[1].path:path;
+        if(altcp_write(pcb,"GET ",4,0)||altcp_write(pcb,p,strlen(p),TCP_WRITE_FLAG_COPY)||altcp_write(pcb,tail,strlen(tail),TCP_WRITE_FLAG_COPY)||altcp_output(pcb)){printf("send failed\n"); drop();}
+    }
+    if(!pcb&&!turns_want(0)&&!turns_want(1)){heard=get_absolute_time(); return 1;} /* nothing to ask: no need of a connection yet */
+    return 0;
+}
 void stream_poll(void){
     cyw43_arch_poll(); drain();
     if(redir){redir=0; drop(); split(); lookup(); tries=0; start(); return;}
+    if(turns_on){ if(turns_poll())return; goto alive; }
     int n=(int)(rd-acked); /* negative: still reading what an earlier connection brought */
     if(n>0){if(pcb)altcp_recved(pcb,n); acked+=n;}
     if(over)return;
@@ -195,32 +223,35 @@ void stream_poll(void){
     if(body&&got>=total){over=1; drop(); __sev(); return;}
     /* Only used bytes are acknowledged, so while the ring holds more than the window minus one 16 KB TLS record the server may not finish the next record: that silence is ours, not a dead link */
     if(pcb&&body&&wr-rd>TCP_WND-MBEDTLS_SSL_IN_CONTENT_LEN-1024)heard=get_absolute_time();
+alive:;
     /* then 5 s of silence: open it again. A connection that failed: wait 1 s longer after each try */
     int64_t quiet=absolute_time_diff_us(heard,get_absolute_time());
     if(pend||(pcb?quiet<5000000:quiet<1000000LL*tries))return;
     static unsigned from; /* eight tries in a row that bring nothing: give up */
-    if(got>from)tries=0;
-    from=got;
+    unsigned at=turns_on?tk[0].got+tk[1].got:got;
+    if(at!=from)tries=0;
+    from=at;
     if(++tries>8)end("connection lost");
     int32_t rssi=0; cyw43_wifi_get_rssi(&cyw43_state,&rssi);
-    stream_reconnects++; printf("connecting again at %u KB (ring %u, ring waits %u for %u ms, refused %u, pcb %d, signal %d dBm, link %d)\n",got/1024,wr-rd,spins,spun,memfull,pcb!=NULL,(int)rssi,cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA));
+    stream_reconnects++; printf("connecting again at %u KB (ring %u, ring waits %u for %u ms, refused %u, pcb %d, signal %d dBm, link %d)\n",at/1024,turns_on?turns_have(0):wr-rd,spins,spun,memfull,pcb!=NULL,(int)rssi,cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA));
     if(rejoin()){drop(); heard=get_absolute_time(); return;}
     printf("heap before %u",(unsigned)mallinfo().fordblks); drop(); printf(" after drop %u",(unsigned)mallinfo().fordblks); start(); printf(" after start %u\n",(unsigned)mallinfo().fordblks);
 }
 void stream_idle(void){heard=get_absolute_time(); tries=0;}
 void stream_seek(unsigned byte){
+    if(turns_on){turns_go(0,byte); over=0; tries=0; return;}
     drop(); rd=wr; got=byte; over=0; tries=0; start();
 }
 int stream_get(void *dst,unsigned n){ /* core 1; 0 = the video ended */
-    unsigned char *d=dst;
+    unsigned char *d=dst; int two=turns_on; unsigned size=two?tk[0].size:RING; volatile unsigned *r=two?&tk[0].rd:&rd,*w=two?&tk[0].wr:&wr;
     while(n){
         if(want)return 0;
-        unsigned have=wr-rd;
-        if(!have){ if(over&&wr==rd)return 0; __wfe(); continue; }
+        unsigned have=*w-*r;
+        if(!have){ if(over&&*w==*r)return 0; __wfe(); continue; }
         __dmb();
-        unsigned k=have<n?have:n;
-        for(unsigned i=0;i<k;i++)d[i]=ring[(rd+i)%RING];
-        __dmb(); rd+=k; d+=k; n-=k;
+        unsigned k=have<n?have:n,at=*r%size; if(k>size-at)k=size-at;
+        memcpy(d,ring+at,k);
+        __dmb(); *r+=k; d+=k; n-=k;
     }
     return 1;
 }
@@ -277,7 +308,7 @@ static void restart(const char *what,const char *text,unsigned n){ /* `what` + t
     multicore_reset_core1(); /* flash is about to be written: nothing else may run from it */
     int song=!memcmp(what,"URL1",4),search=!memcmp(what,"SRC1",4)&&watchdog_hw->scratch[3]==GO_ON_MAGIC;
     if(hopping&&(song||search)){ if(n>=sizeof hop_to)n=sizeof hop_to-1; memcpy(hop_to,text,n); hop_to[n]=0; longjmp(hop,song?1:2); }
-    if(song_on)sound_stop();
+    if(song_on||film)sound_stop();
     bt_bye();
     static unsigned char page[FLASH_PAGE_SIZE]; memset(page,0,sizeof page); memcpy(page,what,4); memcpy(page+4,text,n<sizeof page-5?n:sizeof page-5);
     save_and_disable_interrupts();
@@ -298,10 +329,10 @@ static void loading_keys(void){ /* q stops; Esc drops what is loading: the words
     watchdog_hw->scratch[3]=0; restart("SRC1",note,(unsigned)n);
 }
 void stream_sound(void){ /* `alt`: a computer that knows the song already does nothing */
-    if(!song_on&&vid[0]&&resolving!=2)printf("\033]7777;alt;https://%s.youtube.com/watch?v=%.11s\007",is_music?"music":"www",ask);
+    if(!HERE&&vid[0]&&resolving!=2)printf("\033]7777;alt;https://%s.youtube.com/watch?v=%.11s\007",is_music?"music":"www",ask);
 }
 static void tell_computer(const char *link){ /* its sound moves on too; not when the headphones play it */
-    if(!song_on){printf("\033]7777;snd;%s\007",link); sleep_ms(50);}
+    if(!HERE){printf("\033]7777;snd;%s\007",link); sleep_ms(50);}
 }
 static void play(const char *link){
     tell_computer(link);
@@ -418,6 +449,29 @@ static void save_all(void){
     flash_range_program(ALL_AT+FLASH_PAGE_SIZE,(const unsigned char*)ys.all,n);
     restore_interrupts(irq);
 }
+static void film_split(void){ /* the answer to a video with headphones: ytp_kept and url hold its picture and its sound, in any order */
+    char *other=ytp_kept; ytp_kept=0; unsigned first=ytp_kept_itag; ytp_itag2=ytp_kept_itag=0;
+    if(other&&yres!=1&&first==ytp_itag){strcpy(url,other); free(other); other=0; yres=1;} /* a video with no sound of this kind */
+    else if(other&&yres==1&&first==ytp_itag){ /* the picture's address goes into url, the sound's into a piece of its own size */
+        char *s=malloc(strlen(url)+1); if(s)strcpy(s,url);
+        strcpy(url,other); free(other); other=s;
+    }
+    if(yres==1&&other){
+        const char *a=strchr(url+8,'/'),*b=strchr(other+8,'/');
+        if(a&&b&&a-url==b-other&&!memcmp(url,other,(size_t)(a-url))){
+            memset(tk,0,sizeof tk); tk[0].size=tk[1].size=RING/2; tk[1].ring=ring+RING/2; tk[1].path=b; tk[0].ring=ring; return;
+        }
+        printf("picture and sound are on two servers\n");
+    }
+    free(other); sound_stop(); film=0; film_free(); printf("no sound for the headphones\n"); stream_sound();
+}
+int film_silent(void){return tk[1].off;}
+static void film_check(void){ /* headphones paired? then the video's sound is asked for too, and decoded here (film.h) */
+    int size; void *speaker,*mem=film_memory(&speaker,&size); if(!mem)return;
+    sound_start(speaker,size);
+    if(sound_state()==SOUND_NONE){sound_stop(); film_free(); return;} /* none paired; sound_stop() lets go of the memory */
+    film=1; ytp_itag2=140; stream_volume(0);
+}
 static void resolve(void){ /* ask /player for the url of the video (it replaces url, then host and path point into it), or /search for a page of the list */
     status(resolving==1?"ASKING YOUTUBE":"SEARCHING"); if(resolving==1)ytp_reset(); start();
     absolute_time_t limit;
@@ -441,6 +495,7 @@ static void resolve(void){ /* ask /player for the url of the video (it replaces 
         }
         resolving=0; return; /* the grid, here */
     }
+    if(film)film_split();
     if(yres!=1)end(yres<0?"YouTube said no":"no answer from YouTube");
     resolving=0; split(); printf("address found\n");
 }
@@ -657,12 +712,13 @@ static void cover_fetch(void){
 }
 static void open_address(void){ /* from what is wanted to its first byte */
     if(resolving==1&&is_music&&!song_on)song_check();
+    if(resolving==1&&!is_music)film_check();
     if(resolving==1&&is_music&&from_inside())song_version();
     if(resolving==1&&song_on)cover_fetch();
     if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(LCD_W*3/4); status("FINDING VIDEO"); lookup();}
     start();
     status(song_on?"LOADING":"LOADING VIDEO");
-    while(!body){watchdog_update(); stream_poll(); loading_keys(); if(song_on)sound_poll();} /* the handshake needs the most memory: do it before the decoder */
+    while(!(turns_on?tk[0].total:body)){watchdog_update(); stream_poll(); loading_keys(); if(HERE)sound_poll();} /* the handshake needs the most memory: do it before the decoder */
     if(loading_screen())load_step(LCD_W);
 }
 int stream_song_move(int how){

@@ -1,6 +1,7 @@
 /* The video's address without a computer: one POST to YouTube's /player answers 60 KB of JSON with the address of every
  * format. Only the url of one itag is kept. Needs ythttp.h and ytjson.h first. ytp_feed returns 1 once ytp_url has it. */
 #define YTP_URL 2400
+static unsigned ytp_itag2; static char *ytp_kept; static unsigned ytp_kept_itag; /* a second format wanted too: the one that comes first is kept here, ytp_url gets the other */
 static unsigned ytp_itag=160; /* 144p H.264, what the player decodes; 140 for a song's sound alone (AAC 128 kbit/s) */
 #ifndef YTP_BUF
 static char ytp_url_store[YTP_URL];
@@ -28,7 +29,13 @@ static void ytp_chr(unsigned c){ if(yp.cap)ytp_put(c); }
 static int ytp_punct(unsigned char c){
     yp.pend=0;
     if(c=='{'){ if(yj.prev=='['||yj.prev==','){yp.have_itag=0; yp.itag=0; yp.len=0; yp.over=0; yp.odepth=yj.depth+1;} }
-    else if(c=='}'&&yj.depth+1==yp.odepth&&yp.have_itag&&yp.itag==ytp_itag&&yp.len&&!yp.over){ytp_url[yp.len]=0; return 1;}
+    else if(c=='}'&&yj.depth+1==yp.odepth&&yp.have_itag&&(yp.itag==ytp_itag||(ytp_itag2&&yp.itag==ytp_itag2))&&yp.len&&!yp.over){
+        ytp_url[yp.len]=0; if(!ytp_itag2)return 1;
+        if(yp.itag==ytp_kept_itag||(yp.itag==ytp_itag2&&strstr(ytp_url,"dubbed")))return 0; /* another voice */
+        if(ytp_kept)return 1;
+        if(!(ytp_kept=malloc(yp.len+1)))return yp.itag==ytp_itag;
+        memcpy(ytp_kept,ytp_url,yp.len+1); ytp_kept_itag=yp.itag;
+    }
     return 0;
 }
 static const struct ytj_hooks ytp_hooks={ytp_key,ytp_sbegin,ytp_chr,ytp_send,ytp_num,ytp_numend,ytp_punct};

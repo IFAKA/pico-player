@@ -89,6 +89,7 @@ static void keep(void);
 static int song_put(const void *p,unsigned n); static void song_keep(void);
 #include "demux.h"
 #include "song.h"
+#include "film.h"
 static unsigned seen; /* pictures so far, in the order shown */ static volatile int lag; /* us the last picture was shown after its time */
 static int isb; static pic_t held; /* a B picture (nothing is built from it) shows at once; the others after the B's that follow them */
 int app_frame(const UWORD8 *y,const UWORD8 *uv,int ys,int uvs,int w,int h){
@@ -183,6 +184,7 @@ static void decode(void){
 }
 
 static int dw=LCD_W,dh=LCD_W*9/16,px0,py0; /* the picture on the screen: the video's own shape, as big as fits it */
+static char film_line[54]; /* a video with its sound here: the volume, over the controls */
 static int hinted,osd_on,dirty,want_pause,frozen,dma_ch;
 #define C_WHITE 0xFFFF
 #define C_GREY 0xADF9
@@ -212,13 +214,14 @@ static void put_icon(uint16_t *o,int sy,int x0,int w,int x,int y,const uint8_t *
     if(sy<y||sy>=y+7*sc)return;
     for(int c=0;c<7;c++)if(bits[(sy-y)/sc]>>(6-c)&1)put_rect(o,sy,x0,w,x+c*sc,sy,sc,1,fg);
 }
-static int in_zone(int sy){ return sy>=(cover?LCD_H-64:LCD_H-32)||(!cover&&sy<30&&track_title[0]); }
+static int in_zone(int sy){ return sy>=(cover?LCD_H-64:film_line[0]?LCD_H-48:LCD_H-32)||(!cover&&sy<30&&track_title[0]); }
 /* one screen row, pixels x0..x0+w-1: darkened under the controls, then the controls */
 static void __noinline overlay(uint16_t *o,int sy,int x0,int w){ /* in flash: RAM is what the decoder needs */
     if(!osd_on||!in_zone(sy))return;
     for(int i=0;i<w;i++)o[i]=__builtin_bswap16((uint16_t)((__builtin_bswap16(o[i])>>2)&0x39E7));
     if(cover){put_text(o,sy,x0,w,8,LCD_H-58,track_title,C_WHITE); put_text(o,sy,x0,w,8,LCD_H-46,track_by,C_GREY);}
     else{put_text(o,sy,x0,w,8,6,track_title,C_WHITE); put_text(o,sy,x0,w,8,18,track_by,C_GREY);}
+    if(!cover)put_text(o,sy,x0,w,8,LCD_H-42,film_line,C_GREY);
     put_rect(o,sy,x0,w,8,LCD_H-26,LCD_W-16,3,C_TRACK); put_rect(o,sy,x0,w,8,LCD_H-26,bar_w,3,C_CYAN);
     put_text(o,sy,x0,w,8,LCD_H-13,now_text,C_WHITE); put_text(o,sy,x0,w,LCD_W-8-6*(int)strlen(len_text),LCD_H-13,len_text,C_GREY);
     put_icon(o,sy,x0,w,56,LCD_H-17,state==0?ic_play:state==1?ic_pause:ic_wait,2,C_CYAN);
@@ -281,6 +284,13 @@ void rect(int x,int y,int w,int h,int colour){
 #define SPEAKER_AT ((SONG_AT+sizeof(struct song)+7)&~7u)
 _Static_assert(SPEAKER_AT+32768<=PICTURES,"too little left for what waits for the headphones");
 void *song_speaker(int *size){*size=PICTURES-SPEAKER_AT; return pictures+SPEAKER_AT;}
+#define FILM_SPEAKER 8192 /* about 0.15 s */
+static struct film *film_at;
+void *film_memory(void **speaker,int *size){
+    film_at=memalign(8,sizeof *film_at+FILM_SPEAKER); *speaker=film_at+1; *size=FILM_SPEAKER; return film_at;
+}
+void film_free(void){free(film_at); film_at=0;}
+_Static_assert(sizeof(struct film)%8==0,"the speaker's memory is not aligned");
 #define COVER 160
 void song_cover(const unsigned char *jpg,unsigned n){ /* the song screen: the square middle of the video's picture */
     load_end(); lcd_bar(0,1,0); rect(0,0,LCD_W,COVER+4,0);
@@ -342,7 +352,7 @@ void status(const char *t){ /* loading: words; with a picture: the icon by the c
 }
 void back_after_error(void){if(can_return)back_to_list(); back_to_os();}
 void back_to_os(void){
-    if(get_core_num()==0&&song_on)sound_stop();
+    if(get_core_num()==0&&(song_on||film))sound_stop();
     if(get_core_num()==0)bt_bye(); /* the decoder fails on core 1: the radio is not its own */
     watchdog_hw->scratch[0]=0; watchdog_reboot(0,0,100); for(;;)tight_loop_contents();
 }
@@ -352,6 +362,25 @@ static uint64_t t0; static int stalled; static unsigned lastsec=~0u;
 static unsigned shown_ms(void){return song_on?song_ms():(unsigned)(fdue*(uint64_t)frame_us/1000);}
 static void osd_open(void),osd_update(unsigned ms),leave_keys(int c);
 static uint32_t now_ms(void){return to_ms_since_boot(get_absolute_time());}
+/* A video with its sound on the headphones. The sound is the clock: a picture is due when its moment is heard. */
+static int film_again; /* try the headphones once more, from here */
+static int film_run; /* both play; else both wait until there is a picture and some sound */
+static unsigned film_holds; static const char *volume_line(int step),*song_line(int s);
+static void film_hold(void){ if(film_run){film_run=0; film_holds++; sound_play(0);} }
+static void film_lose(void){ /* the picture goes on alone; a computer on the cable may play the sound */
+    film_run=0; film=2; sound_play(0); printf("no sound here any more\n"); stream_sound();
+}
+static void film_tick(int64_t spare){ /* everywhere core 0 waits. spare: us until the next picture is due */
+    if(film!=1)return;
+    int s=sound_state();
+    if(fm.broken||film_silent()||s==SOUND_GONE||s==SOUND_NONE){film_lose(); return;}
+    sound_poll();
+    if(spare>10000||sound_room()>fm.most/2)film_step(); /* little waits: the sound goes first, the picture may be 9 ms late */
+}
+static void net(void){ watchdog_update(); stream_poll(); film_tick(1000000); }
+static uint64_t film_t0(void){ /* the time 0 of the picture's clock, by the sound. Most headphones that do not say it need about 200 ms */
+    int late=sound_delay(); return time_us_64()+(uint64_t)(late?late:200)*1000-film_ms()*1000ull;
+}
 static void song_park(void){ /* core 1 leaves the file and the speaker alone */
     want=1; __sev(); while(!parked){watchdog_update(); stream_poll(); sound_poll();}
 }
@@ -364,22 +393,24 @@ static void seek(int by){
     int at=(int)shown_ms()+by; if(at<0)at=0;
     if(song_on){song_park(); song_seek(at); osd_open(); return;}
     unsigned i=seg_at(at);
-    osd_open(); osd_update(segms[i]); status("JUMPING"); stalled=1;
+    osd_open(); osd_update(segms[i]); status("JUMPING"); stalled=1; if(film==1){film_run=0; sound_play(0);}
     seekto=segoff[i]; seekms=segms[i]; __dmb(); want=1; __sev();
     while(!parked){watchdog_update(); stream_poll();}
+    if(film==1){sound_drop(); film_seek(seekms);}
     stream_seek(seekto); qr=qw; lag=0; t0=0; parked=0; __dmb(); want=0; __sev();
 }
 static void pause_play(void){
     uint64_t from=time_us_64();
-    printf("\033]7777;p\007"); osd_open(); status("PAUSED");
+    printf("\033]7777;p\007"); if(film==1){film_run=0; sound_play(0);} osd_open(); status("PAUSED");
     for(;;){
-        watchdog_update(); stream_poll(); stream_idle();
+        net(); stream_idle();
         int c=getchar_timeout_us(0);
         if(c==27)stream_sound();
         leave_keys(c);
         if(c==' ')break;
     }
     if(t0)t0+=time_us_64()-from;
+    film_again=film==2&&sound_state()==SOUND_GONE&&segs;
     status(""); osd_open();
 }
 static uint64_t osd_until;
@@ -391,7 +422,7 @@ static void osd_update(unsigned ms){ /* the time, the length and the bar */
     len_text[0]=0; bar_w=0;
     if(totalms){clock_text(len_text,totalms/1000); bar_w=ms>=totalms?LCD_W-16:(int)((long long)ms*(LCD_W-16)/totalms);}
 }
-static void osd_open(void){ osd_on=1; osd_until=time_us_64()+3000000; osd_update(shown_ms()); }
+static void osd_open(void){ if(film)snprintf(film_line,sizeof film_line,"%s",film==1?volume_line(0):sound_state()==SOUND_GONE?song_line(SONG_GONE):""); osd_on=1; osd_until=time_us_64()+3000000; osd_update(shown_ms()); }
 static void clock_line(void){ /* once per picture: the controls hide when their time is up */
     if(!hinted){hinted=1; osd_open(); return;}
     if(!osd_on)return;
@@ -405,6 +436,7 @@ static void leave_keys(int c){ /* the keys that end the player */
     if(c=='n'){ if(song_on)song_move=1; else stream_next(); }
     if(c=='p'){ if(song_on)song_move=-1; else stream_prev(); }
     if(c=='r'||c=='s')status(stream_mode(c));
+    if((c=='-'||c=='=')&&film==1){volume_line(c=='-'?-1:1); osd_open(); return;}
     if((c=='-'||c=='=')&&!song_on)printf("\033]7777;v;%c\007",c=='-'?'-':'+');
     if((c=='-'||c=='=')&&song_on)status(volume_line(c=='-'?-1:1));
     if(song_on&&c==9)status("no list while a song plays here: b goes to it");
@@ -418,6 +450,7 @@ static void leave_keys(int c){ /* the keys that end the player */
 }
 static int sound; /* what the computer said about its sound: 1 asked, 2 it is loading, 3 start */
 static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down and up (j k) 60 s; q stops */
+    if(film_again){film_again=0; sound_start(film_at+1,FILM_SPEAKER); film=1; seek(0); return;}
     int c=getchar_timeout_us(0),by=0;
     if(c<0)return;
     if(c=='@'){ /* "@seconds": the computer played on while the list was up; the picture goes where the sound is */
@@ -513,29 +546,40 @@ int main(void){
     dma_channel_configure(dma,&c,&spi_get_hw(spi0)->dr,0,0,false);
     for(int i=0;i<256;i++){ty[i]=(i-16)*75+32; tv_r[i]=(i-128)*102; tv_g[i]=(i-128)*-52; tu_g[i]=(i-128)*-25; tu_b[i]=(i-128)*129;}
     extern char __StackLimit,end; printf("free for decoder: %u KB\n",(unsigned)(&__StackLimit-&end)/1024);
+    if(film){sound_drop(); film_begin(film_at);}
     multicore_launch_core1_with_stack(decode,stack1,sizeof stack1);
     watchdog_enable(8300,true); /* a frozen player restarts into picoos by itself: no unplugging */
-    uint64_t mark=time_us_64(),stall_us=0; unsigned n=0,late=0,worst=0,total=0,stalls=0; /* report every 150 pictures */
+    uint64_t mark=time_us_64(),stall_us=0; unsigned n=0,late=0,worst=0,total=0,stalls=0,undrawn=0; /* report every 150 pictures */
     for(;;){
         uint64_t waited=time_us_64();
-        while(qr==qw){
+        while(qr==qw||(film==1&&!film_run&&!(sound_state()==SOUND_READY&&film_ready()))){
             if(ended&&qr==qw){
 #ifdef BENCH
                 for(int i=0;i<2;i++)printf("%s: %u decoded, %u us each, worst %u, errors %u\n",i?"B":"P/I",ndec[i],ndec[i]?tdec[i]/ndec[i]:0,wdec[i],errs);
                 prof_print();
 #endif
                 printf("video ended\n"); stream_ended(); osd_open(); status("THE END"); sleep_ms(2000); if(can_return)back_to_list(); back_to_os();}
-            watchdog_update(); stream_poll(); keys();
+            net(); keys(); if(time_us_64()-waited>250000)film_hold(); /* no picture: the sound waits for it */
+            static int calling; if(!hinted&&!calling&&film==1&&sound_state()==SOUND_LOOKING&&time_us_64()-waited>700000){calling=1; status(song_line(SONG_CONNECTING));}
             if(hinted&&!stalled&&time_us_64()-waited>700000){osd_open(); status("BUFFERING"); stalled=1;}
         }
-        static int begun; if(!begun){begun=1; wait_sound(); continue;} /* a key may have jumped meanwhile: look again */
+        static int begun; if(!begun){begun=1; if(film!=1){wait_sound(); continue;}} /* a key may have jumped meanwhile: look again */
         __dmb(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
         uint64_t now=time_us_64(),at;
         if(now-waited>700000){stalls++; stall_us+=now-waited;} /* the picture waited for the network */
+        if(film_run&&film_dry()){film_hold(); continue;} /* no sound: the picture waits for it */
+        if(film==1){
+            uint64_t to=film_t0(); int64_t off=(int64_t)(to-t0);
+            if(!film_run||off>100000||off<-100000)t0=to; else t0+=off/16;
+            if(!film_run){film_run=1; sound_play(1);}
+        }
         if(!t0)t0=now+frame_us-fdue*(uint64_t)frame_us; /* one picture of slack for the decoder */
         at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
         lag=now>at&&now<=at+200000?now-at:0;
-        if(now>at+20000){late++; if(now>at+200000){t0+=now-at+frame_us; now=at;}} else while(time_us_64()<at){watchdog_update(); stream_poll();}
+        int skip=0;
+        if((int64_t)(now-at)>20000){late++; if(film_run){skip=now>at+2*frame_us; if(now>at+500000)film_hold();} else if(now>at+200000){t0+=now-at+frame_us; now=at;}}
+        else for(int64_t left;(left=(int64_t)(at-time_us_64()))>0;){watchdog_update(); stream_poll(); film_tick(left);}
+        film_tick(0);
         static int pfw,pfh;
         if(fw!=pfw||fh!=pfh){ /* keep the video's shape: as big as fits above the controls, centred */
             pfw=fw; pfh=fh;
@@ -549,18 +593,18 @@ int main(void){
             osd_on=0; hinted=0;
         }
         clock_line(); frozen=want_pause; /* about to pause: the decoder must leave this picture alone */
-        if(!cover||dirty){ /* a cover does not move: only when the clock or the controls change */
+        if(skip&&!frozen)undrawn++; else if(!cover||dirty){ /* a cover does not move: only when the clock or the controls change */
             uint64_t from=time_us_64(); frame();
             unsigned us=time_us_64()-from; total+=us; if(us>worst)worst=us;
         }
         if(dirty){paint_sides(); dirty=0;}
         if(frozen){want_pause=0; pause_play(); frozen=0;}
         static uint64_t told; /* twice a second, unseen: which moment is on the screen, for the computer's sound */
-        uint64_t a=time_us_64(); if(a-told>500000){told=a; printf("\033]7777;t;%u\007",(unsigned)(fdue*(uint64_t)frame_us/1000));}
+        uint64_t a=time_us_64(); if(film!=1&&a-told>500000){told=a; printf("\033]7777;t;%u\007",(unsigned)(fdue*(uint64_t)frame_us/1000));}
         srow=0; __dmb(); qr++; __sev();
         if(stalled){stalled=0; status(""); osd_open();}
         keys();
         if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
-        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); mark=now;n=late=worst=total=0;}
+        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); if(film)printf("sound: moment %u ms, picture %u ms, waits %d of %d, held %u times, not drawn %u, heard after %d ms\n",(unsigned)film_ms(),(unsigned)(fdue*(uint64_t)frame_us/1000),fm.most-sound_room(),fm.most,film_holds,undrawn,sound_delay()); mark=now;n=late=worst=total=0;}
     }
 }

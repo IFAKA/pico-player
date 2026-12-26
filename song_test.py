@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Song mode on the Mac:  python3 song_test.py [-DOS=PATH_TO_PICOOS]     needs cc and ffmpeg"""
-import array, os, re, subprocess, sys
+import array, os, random, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -125,6 +126,51 @@ def test_cut_file_ends():
     cut.write_bytes(one.read_bytes()[:40])
     _, log = play("plain", cut)
     assert states(log)[-1] == BROKEN, log
+
+noise = OUT / "picture.bin"
+noise.write_bytes(bytes(random.Random(1).randbytes(110000)))
+sh("cc", "-g", "-O1", "-Wall", "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined", "-I", OS + "/src", "-o", OUT / "film_test", HERE / "film_test.c")
+
+def film(scenario, sound=one, *seek):
+    r = subprocess.run([str(c) for c in (OUT / "film_test", scenario, noise, sound, *seek)], capture_output=True, timeout=30)
+    assert r.returncode in (0, 1) and b"Sanitizer" not in r.stderr and b"runtime error" not in r.stderr, r.stderr.decode()[-1500:]
+    return array.array("h", r.stdout), r.stderr.decode(), r.returncode
+
+def test_film_sound_is_the_decoder_output():
+    pcm, log, bad = film("plain")
+    assert not bad and pcm == ref and "holds 0 dry 0" in log, log
+
+def test_film_connection_cut_loses_nothing():
+    pcm, log, bad = film("cut")
+    assert not bad and pcm == ref, log
+
+def test_film_refused_sound_leaves_the_picture():
+    pcm, log, bad = film("refuse")
+    assert not bad and "sound off" in log and not pcm, log
+
+def test_film_seek_is_right_to_the_frame():
+    for ms in 0, 1000, 3333, 7000:
+        for scenario in "plain", "cut":
+            pcm, log, bad = film(scenario, one, ms)
+            first = int(re.search(r"first (\d+) at", log)[1])
+            pcm = pcm[2 * int(re.search(r"jump after (\d+)", log)[1]):]
+            assert not bad and 0 <= ms * 44.1 - first < 1024, (ms, first, log)
+            assert pcm[2048:] == ref[2 * (first + 1024):], (ms, scenario)  # the first frame is built without the one before it
+
+def test_film_mono():
+    pcm, log, bad = film("plain", mono)
+    assert not bad and pcm[0::2] == pcm[1::2] == array.array("h", sh(OUT / "aacdec", mono).stdout), log
+
+def test_film_broken_files_do_no_harm():
+    data, rnd = one.read_bytes(), random.Random(2)
+    def try_one(k):
+        b = bytearray(data[:60000])
+        for _ in range(rnd.choice((1, 3, 30))):
+            b[rnd.randrange(rnd.choice((900, 3000, len(b))))] = rnd.randrange(256)
+        path = OUT / ("bent%d.m4a" % k); path.write_bytes(b)
+        film("cut", path, 3000); path.unlink()
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(try_one, range(120)))
 
 failed = 0
 for name, f in list(globals().items()):

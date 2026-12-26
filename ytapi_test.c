@@ -48,6 +48,17 @@ int main(int argc,char **argv){
     expect("no itag 160: not found",ok,j3,1,-1,"");
     expect("itag 160 without a url, next object's url not taken",ok,j4,1,-1,"");
     expect("HTTP 403",  "HTTP/1.1 403 Forbidden\r\nContent-Type: x\r\n",j1,1,-1,"");
+    { /* a video with its sound here: two formats, in any order; a dubbed voice is not the sound */
+        static const char v[]="{\"itag\":160,\"url\":\"https://r1/160\"}",d[]="{\"itag\":140,\"url\":\"https://r1/140?xtags=acont%3Ddubbed-auto\"}",o[]="{\"itag\":140,\"url\":\"https://r1/140?xtags=acont%3Doriginal\"}";
+        const char *order[][4]={{v,d,o,o},{d,o,d,v},{o,o,v,d},{v,d,d,d}}; int bad=0;
+        for(int i=0;i<4;i++)for(unsigned seed=1;seed<=40;seed++){
+            char j[600]; snprintf(j,sizeof j,"{\"streamingData\":{\"adaptiveFormats\":[%s,%s,%s,%s]}}",order[i][0],order[i][1],order[i][2],order[i][3]);
+            ytp_itag2=140; int r=run(ok,j,1,seed); const char *first=i==1||i==2?"https://r1/140?xtags=acont%3Doriginal":"https://r1/160",*second=i==1||i==2?"https://r1/160":"https://r1/140?xtags=acont%3Doriginal";
+            if(!ytp_kept||strcmp(ytp_kept,first)||r!=(i==3?-1:1)||(i<3&&strcmp(ytp_url,second)))bad++;
+            free(ytp_kept); ytp_kept=0; ytp_itag2=ytp_kept_itag=0;
+        }
+        if(bad){printf("FAIL picture and sound addresses (%d)\n",bad); fails++;} else puts("ok   picture and sound addresses, any order, no dubbed voice");
+    }
     char req[4096]; int n=ytp_request(req,sizeof req,"dQw4w9WgXcQ");
     if(n<=0||!strstr(req,"\"videoId\":\"dQw4w9WgXcQ\"")||!strstr(req,"POST /youtubei/v1/player")){printf("FAIL request\n"); fails++;} else printf("ok   request (%d bytes)\n",n);
     n=yts_request(req,sizeof req,"say \"hi\" \\ x"); if(n<=0||!strstr(req,"\"query\":\"say \\\"hi\\\" \\\\ x\"")||!strstr(req,"/youtubei/v1/search")){printf("FAIL search request\n"); fails++;} else printf("ok   search request\n");

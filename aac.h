@@ -1,6 +1,7 @@
 /* AAC-LC (ISO 14496-3) decoder for songs: one or two channels, one raw_data_block in, 1024 samples per channel out.
  * No heap, float only, no library calls while decoding; its tables of numbers (aac_tables.h) stay in flash.
  * The includer gives nothing: int aac_open(a, AudioSpecificConfig, bytes), int aac_frame(a, block, bytes, out).
+ * out: room for 2048 samples, also for one channel, at an address a float can have (it is worked in); the block may stand in it.
  * Every index and length from the stream is checked: it comes from the network. */
 #include <string.h>
 #include "aac_tables.h"
@@ -28,7 +29,7 @@ struct aac {
     int channels,rate_index;
     unsigned seed;
     struct aac_ch ch[2];
-    float spec[2][1024],over[2][1024],work[1024];
+    float spec[2][1024],over[2][1024];
     unsigned char prev_shape[2];
     unsigned noise_seed[128];                         /* left channel's noise, for a correlated right one */
 };
@@ -379,7 +380,8 @@ static void tns(const struct aac_bands *t,const struct aac_ch *c,float *spec){
 
 /* ---- the filter bank ---- */
 /* DCT-IV of m lines in x, in place, by a complex FFT of m/2 points; work holds m floats */
-static void dct4(float *x,float *work,int m){
+typedef float __attribute__((may_alias)) aac_work; /* room for sums where samples will stand */
+static void dct4(float *x,aac_work *work,int m){
     const float *pre=m==1024?aac_tab.pre:aac_tab.pre_s,*post=m==1024?aac_tab.post:aac_tab.post_s;
     int half=m/2;
     for(int k=0,r=0;k<half;k++){
@@ -392,7 +394,7 @@ static void dct4(float *x,float *work,int m){
         for(int j=0;j<len/2;j++){
             float c=aac_tab.fft[2*j*stride],s=aac_tab.fft[2*j*stride+1];
             for(int p=j;p<half;p+=len){
-                float *u=work+2*p,*v=u+len,re=v[0]*c-v[1]*s,im=v[0]*s+v[1]*c;
+                aac_work *u=work+2*p,*v=u+len; float re=v[0]*c-v[1]*s,im=v[0]*s+v[1]*c;
                 v[0]=u[0]-re; v[1]=u[1]-im; u[0]+=re; u[1]+=im;
             }
         }
@@ -415,9 +417,10 @@ static void synthesis(struct aac *a,int ch,short *out,int stride){
     const struct aac_ch *c=&a->ch[ch];
     float *spec=a->spec[ch],*over=a->over[ch];
     int prev=a->prev_shape[ch],cur=c->shape;
+    aac_work *work=ch?a->spec[0]:(aac_work*)out; /* the first channel is done, or nothing is written yet */
     a->prev_shape[ch]=c->shape;
     if(c->seq!=EIGHT_SHORT){
-        dct4(spec,a->work,1024);
+        dct4(spec,work,1024);
         for(int n=0;n<1024;n++){
             float w=c->seq!=LONG_STOP?aac_tab.longwin[prev][n]:n<448?0:n<576?aac_tab.shortwin[prev][n-448]:1;
             put_sample(out+n*stride,over[n]+unfold(spec,1024,n)*w);
@@ -428,7 +431,7 @@ static void synthesis(struct aac *a,int ch,short *out,int stride){
         }
         return;
     }
-    for(int i=0;i<8;i++)dct4(spec+128*i,a->work,128);
+    for(int i=0;i<8;i++)dct4(spec+128*i,work,128);
     for(int half=0;half<2;half++){ /* the eight windows reach from 448 to 1599: what is due now, then what is due next */
         for(int i=0;i<8;i++){
             const float *rise=aac_tab.shortwin[i?cur:prev],*fall=aac_tab.shortwin[cur];
