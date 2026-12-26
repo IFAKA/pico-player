@@ -1,5 +1,6 @@
-/* The sound of a video on the headphones, all on core 0 (core 1 decodes the picture): takes track 1 of turns.h as it comes and
- * never waits. film_step() does one thing at a time, 9 ms at most (one frame of sound at 150 MHz). Needs demux.h, song.h, turns.h.
+/* The sound of a video on the headphones: core 0 takes track 1 of turns.h as it comes and never waits. film_step() does one
+ * thing at a time, 9 ms at most (one frame of sound at 150 MHz). Making a frame is the long part: film_work() does it on the
+ * core that is idle first, core 1 only when it is far enough ahead with the picture. Needs demux.h, song.h, turns.h.
  * What comes out runs from the moment given to film_seek(), to the frame (23 ms). */
 #define FILM_SEGS 50
 struct film {
@@ -10,20 +11,22 @@ struct film {
 enum { FILM_BOX, FILM_KEEP, FILM_INDEX, FILM_ENTRIES, FILM_SKIP, FILM_FRAMES };
 static struct {
     struct film *m; unsigned char *box; unsigned have,left; /* a moov or moof box, whole; bytes left of the box we are in */
-    int state,moov,open,bad,broken,ended,started;
+    int state,moov,open,bad; volatile int broken; int ended,started;
     unsigned segs,stride,entry,entries,scale,base; unsigned long long time; /* reading the index */
     unsigned at,target;                         /* samples: the next frame; where to begin */
     const unsigned char *size; unsigned step,fixed,frame,frames; /* the frames of this moof */
+    volatile int job; unsigned bytes;           /* a frame stands in pcm: 1 waiting to be made, 2 being made */
     uint32_t first; int most;                   /* the sample heard first since the last jump; the speaker's room when empty */
 } fm;
+static int film_job(void){ return __atomic_load_n(&fm.job,__ATOMIC_ACQUIRE); }
 static void film_begin(struct film *m){ free(fm.box); memset(&fm,0,sizeof fm); fm.m=m; fm.most=sound_room(); }
 static uint32_t film_ms(void){ return (uint32_t)(((unsigned long long)fm.first+sound_played())*10/441); }
 static int film_ready(void){ return fm.ended||(fm.started&&sound_room()<fm.most*3/10); } /* enough waits to start */
 static int film_dry(void){ return !fm.ended&&sound_room()==fm.most; }
-static void film_seek(uint32_t ms){ /* the speaker was dropped */
+static void film_seek(uint32_t ms){ /* the speaker was dropped, core 1 is parked */
     unsigned i=0; uint32_t to=(uint32_t)(ms*441ull/10);
     while(i+1<fm.segs&&fm.m->segat[i+1]<=to)i++;
-    free(fm.box); fm.box=0; fm.state=FILM_BOX; fm.ended=fm.started=0; fm.target=to;
+    free(fm.box); fm.box=0; fm.state=FILM_BOX; fm.ended=fm.started=fm.job=0; fm.target=to;
     fm.at=fm.segs?fm.m->segat[i]:0; turns_go(1,fm.segs?fm.m->segoff[i]:0);
     memset(fm.m->aac.over,0,sizeof fm.m->aac.over);
 }
@@ -49,7 +52,7 @@ static int film_do(void){ /* 1 something was done, 0 not now, -1 this is not a v
     unsigned have=turns_have(1); unsigned char h[16];
     switch(fm.state){
     case FILM_BOX:
-        if(have<8){ if(!have&&turns_over(1))fm.ended=1; return 0; }
+        if(have<8){ if(!have&&turns_over(1)&&!film_job())fm.ended=1; return 0; }
         turns_take(1,h,8); fm.left=be32(h); if(fm.left<8)return -1;
         fm.left-=8; fm.moov=!memcmp(h+4,"moov",4);
         if(fm.moov||!memcmp(h+4,"moof",4)){
@@ -83,10 +86,18 @@ static int film_do(void){ /* 1 something was done, 0 not now, -1 this is not a v
     if(fm.frame==fm.frames){fm.state=FILM_SKIP; return 1;}
     unsigned n=film_size(fm.frame);
     if(!n||n>sizeof fm.m->pcm||n>fm.left)return -1;
-    if(have<n||sound_room()<1024)return 0;
+    if(have<n||film_job()||sound_room()<1024)return 0;
     turns_take(1,fm.m->pcm,n); fm.left-=n;
-    if(!sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,n,fm.m->pcm,&fm.bad))return -1;
     if(!fm.started){fm.started=1; fm.first=fm.at;}
-    sound_write(fm.m->pcm,1024); fm.at+=1024; fm.frame++; return 1;
+    fm.bytes=n; fm.at+=1024; fm.frame++; __atomic_store_n(&fm.job,1,__ATOMIC_RELEASE); return 1;
 }
-static int film_step(void){ if(fm.broken||fm.ended)return 0; int r=film_do(); if(r<0)fm.broken=1; return r>0; }
+static int film_work(void){ /* either core: make the frame that waits, if there is one */
+    int ready=1; if(film_job()!=1||!__atomic_compare_exchange_n(&fm.job,&ready,2,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
+    if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad))sound_write(fm.m->pcm,1024); else __atomic_store_n(&fm.broken,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&fm.job,0,__ATOMIC_RELEASE); return 1;
+}
+static int film_step(void){ /* core 0 */
+    if(__atomic_load_n(&fm.broken,__ATOMIC_RELAXED)||fm.ended)return 0;
+    if(film_work())return 1;
+    int r=film_do(); if(r<0)fm.broken=1; return r>0;
+}

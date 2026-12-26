@@ -51,11 +51,7 @@ static pic_t q[4]; static volatile unsigned qr,qw; /* core 0 reads, core 1 write
 static volatile int srow; /* rows of q[qr] the screen has taken */
 static const uint8_t *fy,*fuv; static int fys,fuvs,fw,fh; static unsigned fdue; /* the one on the screen */
 static uint32_t guard_us; /* waited for the screen */
-static void push(const pic_t *p){
-    uint32_t a=time_us_32(); while(qw-qr==4&&!want)__wfe(); guard_us+=time_us_32()-a;
-    if(want)return;
-    q[qw&3]=*p; __dmb(); qw++; __sev();
-}
+static void push(const pic_t *p);
 /* The decoder is about to write macroblock row `row` of the picture at `base`. If that memory still has a picture to
    show, it stays behind the screen: this saves a fifth picture buffer (55 KB) and nothing tears. */
 void app_row(const uint8_t *base,int row){
@@ -90,6 +86,11 @@ static int song_put(const void *p,unsigned n); static void song_keep(void);
 #include "demux.h"
 #include "song.h"
 #include "film.h"
+static void push(const pic_t *p){
+    uint32_t a=time_us_32(); while(qw-qr==4&&!want)if(film!=1||!film_work())__wfe(); /* four ahead: time to help with the sound */ guard_us+=time_us_32()-a;
+    if(want)return;
+    q[qw&3]=*p; __dmb(); qw++; __sev();
+}
 static unsigned seen; /* pictures so far, in the order shown */ static volatile int lag; /* us the last picture was shown after its time */
 static int isb; static pic_t held; /* a B picture (nothing is built from it) shows at once; the others after the B's that follow them */
 int app_frame(const UWORD8 *y,const UWORD8 *uv,int ys,int uvs,int w,int h){
@@ -284,7 +285,7 @@ void rect(int x,int y,int w,int h,int colour){
 #define SPEAKER_AT ((SONG_AT+sizeof(struct song)+7)&~7u)
 _Static_assert(SPEAKER_AT+32768<=PICTURES,"too little left for what waits for the headphones");
 void *song_speaker(int *size){*size=PICTURES-SPEAKER_AT; return pictures+SPEAKER_AT;}
-#define FILM_SPEAKER 8192 /* about 0.15 s */
+#define FILM_SPEAKER 10240 /* about 0.17 s */
 static struct film *film_at;
 void *film_memory(void **speaker,int *size){
     film_at=memalign(8,sizeof *film_at+FILM_SPEAKER); *speaker=film_at+1; *size=FILM_SPEAKER; return film_at;
@@ -365,7 +366,7 @@ static uint32_t now_ms(void){return to_ms_since_boot(get_absolute_time());}
 /* A video with its sound on the headphones. The sound is the clock: a picture is due when its moment is heard. */
 static int film_again; /* try the headphones once more, from here */
 static int film_run; /* both play; else both wait until there is a picture and some sound */
-static unsigned film_holds; static const char *volume_line(int step),*song_line(int s);
+static unsigned film_holds; static int film_low; static uint64_t film_zero; /* for the report: the emptiest the speaker was; when the sound's 0 was, by the clock */ static const char *volume_line(int step),*song_line(int s);
 static void film_hold(void){ if(film_run){film_run=0; film_holds++; sound_play(0);} }
 static void film_lose(void){ /* the picture goes on alone; a computer on the cable may play the sound */
     film_run=0; film=2; sound_play(0); printf("no sound here any more\n"); stream_sound();
@@ -375,7 +376,10 @@ static void film_tick(int64_t spare){ /* everywhere core 0 waits. spare: us unti
     int s=sound_state();
     if(fm.broken||film_silent()||s==SOUND_GONE||s==SOUND_NONE){film_lose(); return;}
     sound_poll();
-    if(spare>10000||sound_room()>fm.most/2)film_step(); /* little waits: the sound goes first, the picture may be 9 ms late */
+    int room=sound_room(); if(film_run&&room>film_low)film_low=room;
+    if(spare>10000)film_step();
+    else for(int i=0;i<12&&sound_room()>fm.most/2&&film_step();i++); /* little waits: the sound goes first, and pictures are left out if it must be */
+    __sev(); /* a frame may wait for core 1 */
 }
 static void net(void){ watchdog_update(); stream_poll(); film_tick(1000000); }
 static uint64_t film_t0(void){ /* the time 0 of the picture's clock, by the sound. Most headphones that do not say it need about 200 ms */
@@ -571,7 +575,7 @@ int main(void){
         if(film==1){
             uint64_t to=film_t0(); int64_t off=(int64_t)(to-t0);
             if(!film_run||off>100000||off<-100000)t0=to; else t0+=off/16;
-            if(!film_run){film_run=1; sound_play(1);}
+            if(!film_run){film_run=1; sound_play(1); film_zero=time_us_64()-film_ms()*1000ull;}
         }
         if(!t0)t0=now+frame_us-fdue*(uint64_t)frame_us; /* one picture of slack for the decoder */
         at=t0+fdue*(uint64_t)frame_us; /* keep the video's own timing */
@@ -605,6 +609,6 @@ int main(void){
         if(stalled){stalled=0; status(""); osd_open();}
         keys();
         if(!total&&!n)printf("heap free %u\n",(unsigned)mallinfo().fordblks);
-        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); if(film)printf("sound: moment %u ms, picture %u ms, waits %d of %d, held %u times, not drawn %u, heard after %d ms\n",(unsigned)film_ms(),(unsigned)(fdue*(uint64_t)frame_us/1000),fm.most-sound_room(),fm.most,film_holds,undrawn,sound_delay()); mark=now;n=late=worst=total=0;}
+        if(++n==150){now=time_us_64(); printf("%u MHz  video time %u s  pictures/s %.1f  late %u  draw %u us (worst %u)  skipped %u  errors %u  waited %u times %u ms  reconnects %u  heap free %u\n",(unsigned)(clock_get_hz(clk_sys)/1000000),(unsigned)(fdue*(uint64_t)frame_us/1000000),150e6/(now-mark),late,total/150,worst,skipped,errs,stalls,(unsigned)(stall_us/1000),stream_reconnects,(unsigned)mallinfo().fordblks); if(film)printf("sound: moment %u ms, picture %u ms, waits %d of %d, held %u times, not drawn %u, heard after %d ms, least waiting %d, behind the clock %d ms, %u bytes wait\n",(unsigned)film_ms(),(unsigned)(fdue*(uint64_t)frame_us/1000),fm.most-sound_room(),fm.most,film_holds,undrawn,sound_delay(),fm.most-film_low,(int)((int64_t)(now-film_zero)/1000)-(int)film_ms(),turns_have(1)); film_low=0; mark=now;n=late=worst=total=0;}
     }
 }

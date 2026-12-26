@@ -144,6 +144,13 @@ def test_film_connection_cut_loses_nothing():
     pcm, log, bad = film("cut")
     assert not bad and pcm == ref, log
 
+def test_film_two_cores_make_the_sound():
+    pcm, log, bad = film("two")
+    assert not bad and pcm == ref and int(re.search(r"helped (\d+)", log)[1]) > 20, log
+    sh("cc", "-g", "-O1", "-w", "-fsanitize=thread", "-I", OS + "/src", "-o", OUT / "film_race", HERE / "film_test.c")
+    r = subprocess.run([str(c) for c in (OUT / "film_race", "two", noise, one)], capture_output=True, timeout=30)
+    assert not r.returncode and b"data race" not in r.stderr, r.stderr.decode()[:1500]
+
 def test_film_refused_sound_leaves_the_picture():
     pcm, log, bad = film("refuse")
     assert not bad and "sound off" in log and not pcm, log
