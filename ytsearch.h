@@ -20,7 +20,7 @@ static const char *yts_path_for(const char *q){
 static struct {
     unsigned char music,col,part; unsigned sep;
     unsigned char mode,artist,card,nav,browse,found,head; unsigned hdepth,hl; char by[28];
-    unsigned char pend,cap,arm,want,page,lines,done; /* pend: 1 id, 2 text, 3 browse id comes next; cap: 1 id, 2 title, 3 length, 4 channel, 5 the page's artist, 6 browse id, 8 the picture's address; want: 2 title, 3 length, 4 channel, 5 artist */
+    unsigned char pend,cap,arm,want,page,lines,done,cut; /* pend: 1 id, 2 text, 3 browse id comes next; cap: 1 id, 2 title, 3 length, 4 channel, 5 the page's artist, 6 browse id, 8 the picture's address; want: 2 title, 3 length, 4 channel, 5 artist */
     unsigned rdepth,seen,idl,tl,ll,cl,outn,outcap; char id[48],title[44],length[12],channel[28]; char *out;
     unsigned char panel,olen,picl; char pic[136],olak[48],skip[12]; /* the album's own playlist id; the song a radio starts from, left out */
     char *all; unsigned alln,allcap; /* set after yts_start: every song of the answer too, not only the page's */
@@ -61,6 +61,12 @@ static void yts_emit(void){ /* the result that just ended */
     unsigned i=ys.seen++;
     int shown=i>=(unsigned)ys.page*YTS_ROWS&&ys.lines<YTS_ROWS;
     if(!shown&&!(ys.all&&song))return;
+    if(ys.cut){ /* more than fits: end after a word, and say there was more */
+        unsigned k=ys.tl; while(k>28&&ys.title[k-1]!=' ')k--;
+        if(k>28)ys.tl=k;
+        while(ys.tl&&ys.title[ys.tl-1]==' ')ys.tl--;
+        memcpy(ys.title+ys.tl,"..",2); ys.tl+=2; ys.cut=0;
+    }
     while(ys.tl&&ys.title[ys.tl-1]==' ')ys.tl--;
     while(ys.cl&&ys.channel[ys.cl-1]==' ')ys.cl--;
     if(!ys.cl&&ys.hl){ memcpy(ys.channel,ys.by,ys.hl); ys.cl=ys.hl; } /* an album's rows do not name the artist: its top does */
@@ -152,7 +158,10 @@ static void yts_chr(unsigned c){
     switch(ys.cap){
     case 7: if(ys.olen<47){ys.olak[ys.olen++]=(char)c; ys.olak[ys.olen]=0;} break;
     case 1: case 6: if(ys.idl<47&&(((c|32)>='a'&&(c|32)<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'))ys.id[ys.idl++]=(char)c; ys.id[ys.idl]=0; break;
-    case 2: if(c>=32&&c<127&&ys.tl<40&&!(c==' '&&(!ys.tl||ys.title[ys.tl-1]==' ')))ys.title[ys.tl++]=(char)c; break; /* the screen has no emoji */
+    case 2: /* the screen has no emoji */
+        if(!ys.tl)ys.cut=0;
+        if(c>=32&&c<127&&!(c==' '&&(!ys.tl||ys.title[ys.tl-1]==' '))){ if(ys.tl<40)ys.title[ys.tl++]=(char)c; else if(c!=' ')ys.cut=1; }
+        break;
     case 3: if(ys.ll<10&&((c>='0'&&c<='9')||c==':'))ys.length[ys.ll++]=(char)c; ys.length[ys.ll]=0; break;
     case 4: if(c>=32&&c<127&&ys.cl<24)ys.channel[ys.cl++]=(char)c; break;
     case 8: if(c=='=')ys.cap=0; else if(c>32&&c<127&&ys.picl<sizeof ys.pic-1){ys.pic[ys.picl++]=(char)c; ys.pic[ys.picl]=0;} break; /* after the = comes its size */
