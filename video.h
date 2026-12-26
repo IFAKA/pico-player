@@ -263,7 +263,9 @@ static int watch(void){
         barrier(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
         unsigned now=os->millis(),ms=(unsigned)(fdue*(uint64_t)frame_us/1000);
         if(film_run&&film_dry()){film_hold(); continue;} /* no sound: the picture waits for it */
-        if(film){
+        int clocked=film&&!(fm.ended&&sound_room()==fm.most); /* sound over before the picture: the clock goes on alone */
+        if(!clocked)film_hold();
+        if(clocked){
             unsigned to=now+200-film_ms(); int off=(int)(to-t0); /* headphones play about 200 ms late */
             if(!film_run||off>100||off<-100)t0=to; else t0+=(unsigned)(off/16);
             if(!film_run){
@@ -275,9 +277,9 @@ static int watch(void){
         unsigned at=t0+ms; /* keep the video's own timing */
         int behind=(int)(now-at);
         lag=behind>0&&behind<=(film_run?1000:200)?behind:0;
-        if(film){ if(film_run&&behind>250)film_hold(); }
+        if(clocked){ if(film_run&&behind>250)film_hold(); }
         else if(behind>200)t0+=(unsigned)behind+frame_us/1000;
-        for(int left;(left=(int)(at-os->millis()))>0&&(film||behind<=200);){pump(); film_tick(left); os->sleep(1);}
+        for(int left;(left=(int)(at-os->millis()))>0&&(clocked||behind<=200);){pump(); film_tick(left); os->sleep(1);}
         film_tick(0);
         /* late, or little sound waits: this picture is not drawn, but one of four always is */
         static unsigned in_a_row; int skip=film_run&&(behind>2*(int)(frame_us/1000)||film_low())&&++in_a_row%4;
