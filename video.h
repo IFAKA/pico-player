@@ -348,11 +348,15 @@ static int resolve_both(void){
 }
 static void call_headphones(void){ /* before the video comes in: the call gets through while Wi-Fi is quiet. 15 s at most */
     static int unanswered; /* they are switched off: the next videos do not wait for them */
-    if(sound_state()==SOUND_GONE)film_call(film_mem);
-    if(unanswered)return;
     unsigned from=os->millis();
-    if(sound_state()==SOUND_LOOKING)status("calling headphones...");
-    while(sound_state()==SOUND_LOOKING&&!stopped()&&os->millis()-from<15000u){os->sound_poll(); os->sleep(5);}
+    for(int again=0;again<2;again++){ /* headphones with no AAC are called once more, for SBC */
+        if(sound_state()==SOUND_GONE)film_call(film_mem);
+        if(unanswered)return;
+        int raw=os->sound_aac(0,0);
+        if(sound_state()==SOUND_LOOKING)status("calling headphones...");
+        while(sound_state()==SOUND_LOOKING&&!stopped()&&os->millis()-from<15000u){os->sound_poll(); os->sleep(5);}
+        if(!raw||os->sound_aac(0,0)||sound_state()!=SOUND_GONE)break;
+    }
     unanswered=!act&&sound_state()!=SOUND_READY;
 }
 static int watch_one(int cell){

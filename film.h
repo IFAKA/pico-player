@@ -26,6 +26,7 @@ static char *raw_path(void){ return (char *)vring+RAW_BOX+2*FILM_SEGS*4+RAW_PCM;
 _Static_assert(RAW_BOX+2*FILM_SEGS*4+RAW_PCM+2048<=VIDEO_RING,"the moved parts fit the picture's old 8 KB");
 _Static_assert(RAW_PICTURE+RAW_SOUND+16384<=SOUNDS,"the headphones keep 16 KB at least");
 static void film_call(struct film *m){
+    os->sound_aac(0,1); /* a video: AAC as it is */
     if(film_raw())sound_start(raw_part(m,RAW_PICTURE+RAW_SOUND),SOUNDS-RAW_PICTURE-RAW_SOUND);
     else sound_start(m->speaker,sizeof m->speaker);
 }

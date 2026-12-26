@@ -539,7 +539,7 @@ static int run(const struct core *core,const char *words){
         volume_was=mode.volume;
     }
     if(words[0]==2){ /* music: on the headphones if some are saved, else it plays like a video, its sound on the computer */
-        sound_start(mem.m.speaker,SPEAKER);
+        os->sound_aac(0,2); sound_start(mem.m.speaker,SPEAKER); /* songs are made here: SBC */
         if(sound_state()!=SOUND_NONE){
             songs=1; ring=mem.m.ring; ring_size=SONG_RING; queue[0]=0;
             sound_volume(mode.volume*10);
