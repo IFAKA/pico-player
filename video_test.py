@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Videos and pins of `play` on the Mac:  python3 video_test.py [-DOS=PATH_TO_PICOOS]     needs cc and ffmpeg"""
-import array, re, subprocess, sys
+import array, os, re, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -72,6 +72,40 @@ def test_he_aac_sound_is_doubled_to_the_headphones():
         assert "from byte" in log and samples > 3 * 44100 and "no sound" not in log, (samples, log[-1500:])
     finally:
         he.unlink()
+
+def test_sound_and_picture_keep_up_over_a_slow_network():
+    """200 ms round trip, a 250 kbit/s picture and HE-AAC sound (NET_RTT: play_test.c): the stats line says what waited"""
+    fast, wav, raw = OUT / "fast.mp4", OUT / "tone.wav", OUT / "he.m4a"
+    sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=256x144:rate=30:duration=20", "-c:v", "libx264",
+       "-profile:v", "main", "-level", "1.2", "-pix_fmt", "yuv420p", "-b:v", "250k", "-minrate", "250k", "-maxrate", "250k", "-bufsize", "125k",
+       "-x264-params", "ref=1:bframes=2:b-pyramid=0:weightp=0:nal-hrd=cbr", "-g", "60", "-movflags", "+empty_moov+default_base_moof+global_sidx+frag_keyframe", fast)
+    sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=20", "-ac", 2, wav)
+    sh("afconvert", "-f", "m4af", "-d", "aach", "-b", 48000, wav, raw)
+    sh("ffmpeg", "-y", "-v", "error", "-i", raw, "-c", "copy", "-frag_duration", "10000000", "-movflags",
+       "+empty_moov+default_base_moof+global_sidx", "-f", "mp4", str(fast) + ".he.m4a")
+    Path(str(fast) + ".m4a").write_bytes(Path(str(OUT / "one.mp4") + ".m4a").read_bytes())
+    r = subprocess.run([OUT / "play_test", fast, OUT / "cover.jpg", OUT, "cats", "2000:enter 34000:count 100:q"],
+                       capture_output=True, timeout=200, env=dict(os.environ, NET_RTT="200", NET_KBS="100"))
+    log, samples = r.stderr.decode(), len(r.stdout) // 4
+    stats = [dict(zip(("ms", "nopic", "video", "asks"), map(int, m))) for m in re.findall(r"stats: ms (\d+) dry \d+ nopic (\d+) video (\d+) sound \d+ asks (\d+)", log)]
+    ended = re.search(r"end 0 at (\d+)", log)
+    print("\n".join(re.findall(r"^stats:.*", log, re.M)))
+    assert not r.returncode and ended and samples > 19 * 44100 and len(stats) >= 3, (samples, log[-1500:])
+    assert not sum(s["nopic"] for s in stats[1:-1]), ("the picture ran out", stats)
+    assert min(s["video"] * 1000 / s["ms"] for s in stats[1:-1]) > 24000, ("bytes a second of picture", stats)
+
+def test_a_still_stretch_does_not_stop_the_sound_on_a_slow_network():
+    """12 s of almost no bytes, then a busy picture: the sound behind a piece of picture that cannot go on (turns_unstick)"""
+    clip = OUT / "stillbusy.mp4"
+    sh("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:size=256x144:rate=30:duration=12", "-f", "lavfi", "-i",
+       "testsrc2=size=256x144:rate=30:duration=8", "-filter_complex", "[1:v]noise=alls=12:allf=t[n];[0:v][n]concat=n=2:v=1[v]", "-map", "[v]",
+       "-c:v", "libx264", "-profile:v", "main", "-level", "1.2", "-pix_fmt", "yuv420p", "-b:v", "120k", "-maxrate", "300k", "-bufsize", "150k",
+       "-x264-params", "ref=1:bframes=2:b-pyramid=0:weightp=0", "-g", "60", "-movflags", "+empty_moov+default_base_moof+global_sidx+frag_keyframe", clip)
+    Path(str(clip) + ".m4a").write_bytes(Path(str(OUT / "one.mp4") + ".m4a").read_bytes())
+    r = subprocess.run([OUT / "play_test", clip, OUT / "cover.jpg", OUT, "cats", "2000:enter 34000:count 100:q"],
+                       capture_output=True, timeout=200, env=dict(os.environ, NET_RTT="200", NET_KBS="100"))
+    log, samples = r.stderr.decode(), len(r.stdout) // 4
+    assert not r.returncode and "no sound" not in log and samples > 19 * 44100, (samples, log[-1500:])
 
 def test_headphones_that_go_away_leave_the_picture_playing():
     log, samples, _ = heard("2000:enter 4000:gone 4000:count 30000:count 100:q")

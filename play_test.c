@@ -15,8 +15,27 @@
 static unsigned now,ticked; static unsigned char fb[240][320][2];
 #define FIFO 8192
 static int16_t fifo[FIFO*2]; static unsigned waiting_n,played,owed; static int playing,state=SOUND_NONE,no_phones;
+/* A slow network, when NET_RTT (ms) is set: a request reaches the server half a round trip later, its answer leaves at
+ * NET_KBS KB/s, never more than a TCP window (lwipopts.h) ahead of what was read, and comes half a round trip after that.
+ * The processor costs what the board's stats said: 30 ms to draw a picture, 22 ms to make a frame of sound. */
+#define WINDOW 23360u
+#define MS_MAX 700000
+static unsigned rtt,kbs,cpu_owed; static unsigned long long put,sent,taken; /* bytes queued by the server, sent, read */
+static unsigned long long *arrived,*read_by,*asked_by,unread; static unsigned net_ms; /* unread: the most that sat in the network at once, the heap's on a Pico */
+static void net_to(unsigned t){
+    for(;rtt&&net_ms<t&&net_ms+rtt<MS_MAX;net_ms++){
+        unsigned m=net_ms+1,half=rtt/2;
+        read_by[m]=taken; if(asked_by[m]<asked_by[m-1])asked_by[m]=asked_by[m-1];
+        unsigned long long can=m>half?asked_by[m-half]:0,room=(m>half?read_by[m-half]:0)+WINDOW;
+        if(can>room)can=room;
+        if(can>sent+kbs*1024/1000)can=sent+kbs*1024/1000;
+        if(can>sent)sent=can;
+        arrived[m+half]=sent; if(arrived[m]>taken&&arrived[m]-taken>unread)unread=arrived[m]-taken;
+    }
+}
 static void clock_to(unsigned t){
     now=t; if(now>600000){fprintf(stderr,"hang\n"); exit(1);}
+    net_to(now);
     for(;ticked+10<=now;ticked+=10){
         if(!playing||state!=SOUND_READY){continue;}
         owed+=441; unsigned n=owed/128*128; owed%=128; if(n>waiting_n)n=waiting_n;
@@ -35,6 +54,7 @@ static int s_room(void){return (int)(FIFO-waiting_n)/128*128;}
 static void s_write(const int16_t *lr,int n){
     if(n>s_room()){fprintf(stderr,"wrote more than fits\n"); exit(1);}
     memcpy(fifo+2*waiting_n,lr,(size_t)n*4); waiting_n+=(unsigned)n;
+    if(rtt)__atomic_add_fetch(&cpu_owed,11,__ATOMIC_RELAXED); /* half a HE-AAC frame */
 }
 
 static unsigned frames; static void count(void){fprintf(stderr,"frames %u\n",frames);}
@@ -61,8 +81,8 @@ static unsigned step=8; /* songs look at the clock less often */
 static int c_key_ready(int ms){ for(int i=0;;i++){next_key(); if(pending)return 1; if(i>=ms)return 0; clock_to(now+1);} }
 static int c_read_key(void){ if(!c_key_ready(600000))return KEY_EOF; int k=pending; pending=0; return k=='\r'?KEY_ENTER:k; }
 static int c_read_byte(int ms){ if(!c_key_ready(ms<0?600000:ms))return -1; int k=pending; pending=0; return k; }
-static unsigned c_millis(void){static unsigned k; if(!(++k%step))clock_to(now+1); return now;} /* time passes for a loop that only looks at it */
-static void c_sleep(unsigned ms){usleep(100); clock_to(now+ms);}
+static unsigned c_millis(void){static unsigned k; if(cpu_owed)clock_to(now+__atomic_exchange_n(&cpu_owed,0,__ATOMIC_RELAXED)); if(!(++k%step))clock_to(now+1); return now;} /* time passes for a loop that only looks at it */
+static void c_sleep(unsigned ms){usleep(rtt?ms*1000:100); clock_to(now+ms);} /* slow network: core 1 gets real time */
 static int c_wifi(void){return PLAT_WIFI_UP;}
 static void c_screen(int on){(void)on;}
 static void c_blit(int x,int y,int w,int h,const uint8_t *px){
@@ -73,7 +93,7 @@ static void c_blit(int x,int y,int w,int h,const uint8_t *px){
 static int wx,wy,ww,wh; static size_t wat;
 static void c_window(int x,int y,int w,int h){ if(x<0||y<0||w<1||h<1||x+w>320||y+h>240){fprintf(stderr,"window outside: %d %d %d %d\n",x,y,w,h); exit(1);} wx=x; wy=y; ww=w; wh=h; wat=0; }
 static void c_pixels(const uint8_t *px,size_t n){
-    if(!px){ if(wat!=(size_t)ww*wh*2){fprintf(stderr,"window not filled: %zu of %d\n",wat,ww*wh*2); exit(1);} frames++; return; }
+    if(!px){ if(wat!=(size_t)ww*wh*2){fprintf(stderr,"window not filled: %zu of %d\n",wat,ww*wh*2); exit(1);} frames++; if(rtt)clock_to(now+30); return; }
     if(wat+n>(size_t)ww*wh*2){fprintf(stderr,"too many pixels\n"); exit(1);}
     for(size_t i=0;i<n;i++,wat++)fb[wy+wat/2/ww][wx+wat/2%ww][wat&1]=px[i];
 }
@@ -85,12 +105,16 @@ static void c_core1_stop(void){ if(core1_on){pthread_cancel(core1); pthread_join
 static int c_core1_start(void (*fn)(void),uint32_t *stack,size_t n){(void)stack;(void)n; c_core1_stop(); core1_fn=fn; core1_on=!pthread_create(&core1,NULL,core1_run,NULL); return core1_on;}
 static void *c_lend(size_t *n){static _Alignas(16) unsigned char mem[128*1024]; *n=sizeof mem; return mem;} /* more than the Pico lends: pointers are twice as wide here */
 static void c_speed(int fast){fprintf(stderr,"speed %d\n",fast);}
-static void c_write(const char *s,size_t n){ if(n>7&&!memcmp(s,"\033]7777;",7)&&memcmp(s+7,"t;",2))fprintf(stderr,"mac %.*s\n",(int)n-8,s+7); }
+static void c_write(const char *s,size_t n){ if(n>8&&!memcmp(s,"\r\nstats:",8))fprintf(stderr,"%.*s",(int)n-2,s+2); if(n>7&&!memcmp(s,"\033]7777;",7)&&memcmp(s+7,"t;",2))fprintf(stderr,"mac %.*s\n",(int)n-8,s+7); }
 static unsigned char *song,*jpg,*sounds,*he; static size_t song_len,jpg_len,sounds_len,he_len; /* sounds: a video's sound, MEDIA.m4a beside it */
-static char req[8192]; static size_t req_len; static char reply[1<<16]; static const unsigned char *body; static size_t reply_len,body_len,at; static int open_,answered;
+static char req[8192]; static size_t req_len; static char reply[1<<16]; static const unsigned char *body; static size_t reply_len,body_len; static int open_,answered,closes;
+#define STREAM (1u<<25)
+static unsigned char *stream;
 static int c_open(const char *host,int port,int secure,const struct root *roots,int n){
     (void)port; if(!secure||!roots||n<1){fprintf(stderr,"unchecked connection\n"); exit(1);}
-    fprintf(stderr,"connect %s\n",host); open_=1; req_len=reply_len=body_len=at=0; answered=0; return PLAT_OK;
+    fprintf(stderr,"connect %s\n",host); open_=1; req_len=0; answered=closes=0;
+    if(rtt){clock_to(now+3*rtt);} put=sent=taken=0; memset(arrived,0,MS_MAX*sizeof *arrived); memset(asked_by,0,MS_MAX*sizeof *asked_by); memset(read_by,0,MS_MAX*sizeof *read_by);
+    return PLAT_OK;
 }
 static int row(char *o,int max,const char *title,const char *id){
     return snprintf(o,(size_t)max,"{\"compactVideoRenderer\":{\"videoId\":\"%s\",\"title\":{\"runs\":[{\"text\":\"%s\"}]},\"lengthText\":{\"runs\":[{\"text\":\"0:20\"}]},\"shortBylineText\":{\"runs\":[{\"text\":\"Chan\"}]}}}",id,title);
@@ -102,7 +126,7 @@ static int song_row(char *o,int max,const char *title,const char *id){
 }
 static void answer(void){
     char line[200]; snprintf(line,sizeof line,"%.*s",(int)strcspn(req,"\r"),req); fprintf(stderr,"%s\n",line);
-    at=0; answered=1; body=NULL; body_len=0; req_len=0;
+    answered=1; body=NULL; body_len=reply_len=0; req_len=0; closes|=strstr(req,"Connection: close")!=NULL;
     if(strstr(line,"/search")){
         char j[4096]; int songs=strstr(req,"Host: music.youtube.com")!=NULL;
         int (*r)(char *,int,const char *,const char *)=songs?song_row:row;
@@ -137,17 +161,25 @@ static int c_send(const void *p,size_t n){
     if(req_len+n>=sizeof req)return PLAT_EIO;
     memcpy(req+req_len,p,n); req_len+=n; req[req_len]=0;
     char *e=strstr(req,"\r\n\r\n"),*cl=strstr(req,"Content-Length: ");
-    if(e&&(!cl||cl>e||req_len-(size_t)(e+4-req)>=strtoul(cl+16,NULL,10)))answer();
+    if(e&&(!cl||cl>e||req_len-(size_t)(e+4-req)>=strtoul(cl+16,NULL,10))){
+        answer();
+        for(size_t i=0;i<reply_len+body_len;i++)stream[put++%STREAM]=i<reply_len?(unsigned char)reply[i]:body[i-reply_len];
+        if(rtt&&now<MS_MAX&&asked_by[now+1]<put)asked_by[now+1]=put;
+    }
     return PLAT_OK;
 }
 static long c_recv(void *p,size_t n,int ms){
     if(!open_)return -1;
-    size_t all=reply_len+body_len;
-    if(!answered||at>=all){ if(answered&&body_len==0){return -1;} clock_to(now+(unsigned)(ms>0?ms:0)); return 0; }
+    unsigned long long have=rtt?arrived[now]:put;
+    if(taken>=have){
+        if(answered&&closes&&taken>=put)return -1;
+        clock_to(now+(unsigned)(ms>0?ms:0)); return 0;
+    }
     if(n>1400)n=1400;
-    if(n>all-at)n=all-at;
-    for(size_t i=0;i<n;i++,at++)((char *)p)[i]=at<reply_len?reply[at]:(char)body[at-reply_len];
-    clock_to(now+1); return (long)n;
+    if(n>have-taken)n=(size_t)(have-taken);
+    for(size_t i=0;i<n;i++)((unsigned char *)p)[i]=stream[taken++%STREAM];
+    if(rtt)net_to(now); else clock_to(now+1);
+    return (long)n;
 }
 static void c_close(void){open_=0;}
 static long c_load(const char *path,char *p,size_t n){(void)path;(void)p;(void)n; return PLAT_EIO;}
@@ -165,11 +197,13 @@ int main(int argc,char **argv){
      snprintf(beside,sizeof beside,"%s.he.m4a",argv[1]); if((f=fopen(beside,"rb"))){fclose(f); he=slurp(beside,&he_len);}} jpg=slurp(argv[2],&jpg_len); outdir=argv[3]; script=argv[5];
     if(strstr(argv[1],".m4a"))step=4;
     if(!strncmp(script,"none ",5)){no_phones=1; script+=5;}
+    stream=malloc(STREAM); arrived=calloc(MS_MAX,sizeof *arrived); read_by=calloc(MS_MAX,sizeof *read_by); asked_by=calloc(MS_MAX,sizeof *asked_by);
+    if(getenv("NET_RTT")){rtt=(unsigned)atoi(getenv("NET_RTT")); kbs=getenv("NET_KBS")?(unsigned)atoi(getenv("NET_KBS")):100;}
     struct core core={.calls=CORE_CALLS,.write=c_write,.read_key=c_read_key,.key_ready=c_key_ready,.millis=c_millis,.sleep=c_sleep,.wifi_state=c_wifi,
         .screen=c_screen,.blit=c_blit,.link_open=c_open,.link_send=c_send,.link_recv=c_recv,.link_close=c_close,
         .lend=c_lend,.core1_start=c_core1_start,.core1_stop=c_core1_stop,.read_byte=c_read_byte,.speed=c_speed,.window=c_window,.pixels=c_pixels,.load=c_load,.save=c_save,
         .sound_start=s_start,.sound_state=s_state,.sound_name=s_name,.sound_play=s_play,.sound_drop=s_drop,.sound_played=s_played,
         .sound_poll=s_poll,.sound_volume=s_volume,.sound_room=s_room,.sound_write=s_write};
     int r=app_head.run(&core,argv[4]);
-    c_core1_stop(); count(); fprintf(stderr,"end %d at %u\n",r,now); shot(); return 0;
+    c_core1_stop(); count(); if(rtt)fprintf(stderr,"unread at most %llu\n",unread); fprintf(stderr,"end %d at %u\n",r,now); shot(); return 0;
 }
