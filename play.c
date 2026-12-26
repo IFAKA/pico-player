@@ -386,6 +386,11 @@ static void film_radio(void){
 }
 static void film_tick(int64_t spare){ /* everywhere core 0 waits. spare: us until the next picture is due */
     int s=sound_state();
+    static int calls; static uint64_t next; /* one call may go unanswered: the headphones are called 3 more times, 10 s apart */
+    if(film==2&&s==SOUND_GONE&&segs&&!fm.broken&&!film_silent()&&calls<3){
+        if(!next)next=time_us_64()+10000000;
+        else if(time_us_64()>next){next=0; calls++; sound_start(film_at+1,FILM_SPEAKER); s=sound_state();}
+    }
     if(film==2&&segs&&!fm.broken&&!film_silent()&&!film_again){ /* the headphones may call by themselves, later: then the sound is theirs again */
         if(s==SOUND_LOOKING)sound_poll();
         if(s==SOUND_READY){printf("sound: the headphones are back\n\033]7777;p\007"); film_again=1;}
