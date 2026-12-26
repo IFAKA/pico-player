@@ -2008,21 +2008,6 @@ WORD16 ih264d_allocate_dynamic_bufs(dec_struct_t * ps_dec)
     /* 0th entry of CtxtIncMbMap will be always be containing default values
      for CABAC context representing MB not available */
     ps_dec->p_ctxt_inc_mb_map += 1;
-
-    size = (sizeof(mv_pred_t) * ps_dec->u4_recon_mb_grp
-                        * 16);
-    pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size);
-    RETURN_IF((NULL == pv_buf), IV_FAIL);
-    memset(pv_buf, 0, size);
-    ps_dec->ps_mv_p[0] = pv_buf;
-
-    size = (sizeof(mv_pred_t) * ps_dec->u4_recon_mb_grp
-                        * 16);
-    pv_buf = ps_dec->pf_aligned_alloc(pv_mem_ctxt, 128, size);
-    RETURN_IF((NULL == pv_buf), IV_FAIL);
-    memset(pv_buf, 0, size);
-    ps_dec->ps_mv_p[1] = pv_buf;
-
     {
         UWORD8 i;
         for(i = 0; i < MV_SCRATCH_BUFS; i++)
