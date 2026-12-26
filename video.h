@@ -247,7 +247,8 @@ static int watch(void){
     unsigned begun_at=os->millis();
     while(!act){
         unsigned waited=os->millis();
-        while((qr==qw||(film&&!film_run&&!film_ready()))&&!act){
+        /* the first picture also waits until the download has run ahead: 3/4 of its buffer, 12 s at most */
+        while((qr==qw||(film&&!film_run&&!film_ready())||(!started&&film&&!ended&&wr-rd<ring_size*3/4&&os->millis()-begun_at<12000u))&&!act){
             if(ended&&qr==qw){
                 unsigned end=os->millis(); /* let the headphones run out */
                 while(film&&film_run&&sound_room()<fm.most&&os->millis()-end<2000u){pump(); film_tick(1000); os->sleep(5);}
@@ -340,7 +341,9 @@ static int resolve_both(void){
         sound_least=PIECE;
         if(os->sound_aac(0,0)){
             _Static_assert(sizeof film_mem->aac.spec+sizeof film_mem->aac.over==16384,"the ring's size is a power of two");
-            tk[1].ring=(unsigned char *)film_mem->aac.spec; tk[1].size=16384; sound_least=2*PIECE;
+            if(os->sound_aac(0,0)==2){ /* small sound: its 8 KB of `ring` are 1.3 s, so the picture's download gets the 16 KB */
+                tk[0].ring=(unsigned char *)film_mem->aac.spec; tk[0].size=16384; ring=tk[0].ring; ring_size=16384;
+            }else{ tk[1].ring=(unsigned char *)film_mem->aac.spec; tk[1].size=16384; sound_least=2*PIECE; }
         }
     }
     if(picture_at!=url)strcpy(url,picture_at);
@@ -372,7 +375,7 @@ static int watch_one(int cell){
     load_step(LCD_W*3/4); status("loading video...");
     os->speed(1);
     int how=watch();
-    os->core1_stop(); shut(); linked=0; os->speed(0);
+    os->core1_stop(); shut(); linked=0; os->speed(0); ring=vring; ring_size=VIDEO_RING;
     if(phones){film=film_run=0; sound_play(0); sound_drop();}
     two=0;
     return how;
