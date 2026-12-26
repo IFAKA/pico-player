@@ -248,10 +248,16 @@ static int connect_media(void){ /* ask for everything from byte `got` on; 1 = it
     }
     shut(); return 0;
 }
-static void relink(unsigned at){shut(); linked=0; retry_at=at;}
-/* MEASURING why a video's sound stutters; goes once that is known */
+static void relink(unsigned at){shut(); linked=0; retry_at=at; turns_again();}
+/* MEASURING why a video's sound stutters; goes once that is known. waited: ms with no piece coming, only a question out */
 static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip;} st;
-static void pump_two(void){ /* the same for turns.h: one connection, kept, a piece of each file in turn */
+static int ask_piece(unsigned now){ /* the next one, if it is its time; 0 = the connection is lost */
+    static char tail[256]; int t=turns_next(tail,sizeof tail,host); if(t<0)return 1;
+    const char *at=t?tk[1].path:path;
+    st.asks++; if(tn.asked==1){st.asked_at=now; heard_at=now;}
+    return os->link_send("GET ",4)==PLAT_OK&&os->link_send(at,strlen(at))==PLAT_OK&&os->link_send(tail,strlen(tail))==PLAT_OK;
+}
+static void pump_two(void){ /* the same for turns.h: one connection, kept, pieces of the two files */
     if(turns_over(0)&&!over){over=1; wake();}
     if(dead){wake(); return;}
     unsigned now=os->millis();
@@ -263,29 +269,31 @@ static void pump_two(void){ /* the same for turns.h: one connection, kept, a pie
         if(!dial(host))retry_at=os->millis()+1000u*(unsigned)tries; else linked=1;
         return;
     }
-    if(!tn.asked){
-        static char tail[256]; int t=turns_next(tail,sizeof tail,host); heard_at=now;
-        if(t<0)return; /* the rings are full: silence is ours */
-        const char *at=t?tk[1].path:path;
-        st.asks++; st.asked_at=now;
-        if(os->link_send("GET ",4)!=PLAT_OK||os->link_send(at,strlen(at))!=PLAT_OK||os->link_send(tail,strlen(tail))!=PLAT_OK){relink(now); return;}
-    }
-    for(int i=0;i<4&&tn.asked;i++){
-        long k=os->link_recv(chunk,sizeof chunk,0);
-        if(k<0||(!k&&now-heard_at>8000u)){relink(now); return;}
-        if(!k)return;
-        st.got[tn.turn]+=(unsigned)k;
-        int r=turns_feed(chunk,(unsigned)k);
-        if(!tn.asked)st.waited+=os->millis()-st.asked_at;
+    turns_unstick();
+    for(int i=0;i<8;i++){
+        if(!ask_piece(now)){relink(now); return;}
+        if(!tn.asked){heard_at=now; return;} /* the rings are full: silence is ours */
+        if(tn.at==tn.end){
+            long k=os->link_recv(chunk,sizeof chunk,0);
+            if(k<0||(!k&&now-heard_at>8000u)){relink(now); return;}
+            if(!k)return;
+            tn.at=0; tn.end=(unsigned short)k; heard_at=now;
+        }
+        unsigned used=0,had0=tk[0].got,had1=tk[1].got; int head_due=!tn.left;
+        int r=turns_feed(chunk+tn.at,tn.end-tn.at,&used);
+        st.got[0]+=tk[0].got-had0; st.got[1]+=tk[1].got-had1;
         if(r){
-            if(r>0&&tn.turn==1)tk[1].off=1; /* refused: the picture goes on alone */
+            if(r>0&&tn.track[0]==1)tk[1].off=1; /* refused: the picture goes on alone */
             else if(r>0&&head[9]=='3'){ /* the picture's file moved */
                 hend=tn.hlen; const char *to=header("Location:"); size_t len=to?strcspn(to,"\r\n"):0;
                 if(len>8&&len<sizeof url){memcpy(url,to,len); url[len]=0; if(!split())dead=1;}
             }
             relink(now); return;
         }
-        heard_at=now; tries=0; wake();
+        if(head_due&&tn.left&&st.asked_at){st.waited+=os->millis()-st.asked_at; st.asked_at=0;}
+        if(tn.asked&&!tn.left&&!st.asked_at)st.asked_at=now;
+        if(!used){heard_at=now; return;} /* the picture's ring is full */
+        tn.at=(unsigned short)(tn.at+used); tries=0; wake();
     }
 }
 static void pump(void){ /* never waits, but for a connection that has to be made again */
