@@ -9,7 +9,11 @@ sound alone and decodes it on the Pico, with the song's picture, title and time 
 If they are off, it says so: switch them on and press space. Tab shows no list while a song plays; `b` goes to it.
 Not run on the board yet.
 
-**A video's sound is played by the computer** (so is a song's, with no headphones paired): the Mac on the USB cable plays it and can send your keys
+**A video's sound plays on them too**, from the Pico alone, held together with the picture, with the same volume keys. When there is no time for both, a
+picture is left out, never sound. On the board one minute at 24 pictures per second ran with no gap at volume 0; not yet checked: the match
+by ear (these headphones do not tell their delay, so 0.2 s is assumed) and 30 pictures per second.
+
+**With no headphones paired the computer plays the sound**, of videos and songs: the Mac on the USB cable plays it and can send your keys
 (`kbd.py` in [picoos](https://github.com/IFAKA/picoos)). A Bluetooth keyboard paired in picoos (`bt`) works too:
 the player connects it by itself. No video is saved to flash.
 
@@ -44,6 +48,9 @@ for each search or video. The two share the flash layout in `store.h` (the same 
 | `yt*.h`, `demux.h` | YouTube JSON requests, MP4 reader |
 | `aac.h` | own AAC-LC decoder for songs; `python3 aac_test.py` compares it with ffmpeg on the Mac |
 | `song.h` | a song from the network to picoos's `sound.h`; `python3 song_test.py -DOS=<picoos>` runs it on the Mac with a pretend speaker |
+| `turns.h` | a video's picture and sound over one connection, a piece of each in turns |
+| `film.h` | the sound of a video: from `turns.h` to picoos's `sound.h` (`film_test.c`, run by `song_test.py`) |
+| `paint.h` | a picture's colours for the screen (`paint_test.c`, run by `song_test.py`) |
 | `box.h` | the words of the search box, with picoos's keys and letters (Alt+n writes ñ); tests in `box_test.c` |
 | `aac_tool.c` | Mac tool: `cc -O2 aac_tool.c -o d && ./d in.m4a > out.s16` (raw 16-bit sound through the Pico code) |
 | `dec/` | [libavc](https://github.com/ittiam-systems/libavc), Android's H.264 decoder, made smaller ([changes](dec/CHANGES.md)); Apache-2.0 |
