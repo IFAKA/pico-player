@@ -328,6 +328,8 @@ static void *box_alloc(size_t n){return songs?n<=sizeof mem.m.box?mem.m.box:NULL
 #define free(p) ((void)(p))
 #include "demux.h"
 #include "song.h"
+/* MEASURING why a video's sound stutters; goes once that is known */
+static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip;} st;
 #include "film.h"
 _Static_assert(sizeof(struct film)<=SOUNDS,"the sound does not fit its memory");
 #define film_mem ((struct film *)mem.v.sound)

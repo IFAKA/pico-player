@@ -98,8 +98,10 @@ static int film_do(void){ /* 1 something was done, 0 not now, -1 this is not a v
 }
 static int film_work(void){ /* either core: make the frame that waits, if there is one */
     int ready=1; if(film_job()!=1||!__atomic_compare_exchange_n(&fm.job,&ready,2,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 0;
+    unsigned from=os->millis(); st.aac_n++;
     if(sound_frame(&fm.m->aac,(unsigned char*)fm.m->pcm,fm.bytes,fm.m->pcm,&fm.bad))sound_write(fm.m->pcm,1024);
     else __atomic_store_n(&fm.broken,1,__ATOMIC_RELAXED);
+    st.aac_ms+=os->millis()-from;
     __atomic_store_n(&fm.job,0,__ATOMIC_RELEASE); return 1;
 }
 static int film_step(void){ /* core 0 */
