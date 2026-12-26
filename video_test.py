@@ -48,6 +48,22 @@ def test_a_video_is_heard_on_the_headphones_to_its_end():
     assert pcm == REF[:len(pcm)], "not the decoder's own output: %d" % next(i for i, (a, b) in enumerate(zip(pcm, REF)) if a != b)
     assert "mac snd" not in log and 500 < frames(log)[0] <= 600 and "end 0" in log, log
 
+def test_aac_goes_to_the_headphones_as_it_is():
+    """`bt aac on`: every frame of the file, in order, none decoded (the ring stands where the decoder's numbers do)"""
+    got = OUT / "raw.bin"
+    os.environ["AAC_RAW"] = str(got)
+    try:
+        log, samples, pcm = heard("2000:enter 8000:shot 30000:count 100:q")
+    finally:
+        del os.environ["AAC_RAW"]
+    data, file, at, n = got.read_bytes(), Path(str(OUT / "one.mp4") + ".m4a").read_bytes(), 0, 0
+    i = 0
+    while i < len(data):
+        size = data[i] << 8 | data[i + 1]
+        at = file.index(data[i + 2:i + 2 + size], at) + size
+        i, n = i + 2 + size, n + 1
+    assert 19 * 44100 < n * 1024 <= 21 * 44100 and samples == n * 1024 and "no sound" not in log and "end 0" in log, (n, samples, log[-1500:])
+
 def test_video_sound_pause_jump_and_volume():
     log, samples, pcm = heard("2000:enter 3000:sp 1000:count 3000:count 100:sp 2000:= 2000:l 3000:count 100:q")
     a, b, c = frames(log)[:3]

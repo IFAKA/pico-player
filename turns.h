@@ -9,6 +9,7 @@
 struct track{const char *path; unsigned char *ring; unsigned size; volatile unsigned *rd,*wr; /* bytes ever taken and put */
     unsigned got,total; /* where in the file the next byte is; its length, 0 until the first answer */ int off;};
 static struct track tk[2]; /* 0 picture (core 1 takes it), 1 sound */
+static unsigned sound_least=PIECE; /* MEASURING: more when the sound goes out as it is */
 static struct {unsigned char asked,track[2],stale[2]; /* 0 to 2 answers to come, [0] first; stale: from before a jump */
     unsigned short size[2],at,end; /* at..end of the includer's buffer is not fed yet: its ring was full */
     unsigned left,hlen;} tn; /* left: of the first answer's body, 0 while its headers come */
@@ -24,7 +25,7 @@ static unsigned turns_want(int t){ /* bytes to ask for now, 0 = none */
     struct track *k=&tk[t]; unsigned out=turns_out(t),held=turns_have(t)+out,from=k->got+out,n;
     if(k->off||(k->total?from>=k->total:out))return 0;
     unsigned more=k->total?k->total-from:~0u;
-    if(t){ n=held<k->size?k->size-held:0; if(n<(more<PIECE?more:PIECE))return 0; }
+    if(t){ n=held<k->size?k->size-held:0; if(n<(more<sound_least?more:sound_least))return 0; }
     else{
         if(held>k->size+PICTURE_LEAST/2)return 0;
         /* as much picture as plays while 4 KB of sound do, so the sound behind it does not wait too long */

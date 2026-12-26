@@ -334,6 +334,13 @@ static int resolve_both(void){
         memset(tk,0,sizeof tk);
         tk[0]=(struct track){.ring=vring,.size=VIDEO_RING,.rd=&rd,.wr=&wr};
         tk[1]=(struct track){.path=film_mem->path,.ring=film_mem->ring,.size=sizeof film_mem->ring,.rd=&srd,.wr=&swr};
+        /* MEASURING: every piece costs a round trip, and 16 KB/s of sound in 4 KB pieces does not come. Sent as it is,
+         * the decoder's numbers (16 KB of spec and over) stand idle: the ring goes there, and the pieces are bigger */
+        sound_least=PIECE;
+        if(os->sound_aac(0,0)){
+            _Static_assert(sizeof film_mem->aac.spec+sizeof film_mem->aac.over==16384,"the ring's size is a power of two");
+            tk[1].ring=(unsigned char *)film_mem->aac.spec; tk[1].size=16384; sound_least=2*PIECE;
+        }
     }
     if(picture_at!=url)strcpy(url,picture_at);
     return split();

@@ -34,14 +34,20 @@ static void film_seek(uint32_t ms){ /* the speaker was dropped, core 1 is stoppe
     while(i+1<fm.segs&&fm.m->segat[i+1]<=to)i++;
     fm.state=FILM_BOX; fm.ended=fm.started=fm.job=0; fm.target=fm.first=to;
     fm.at=fm.segs?fm.m->segat[i]:0; turns_go(1,fm.segs?fm.m->segoff[i]:0);
-    memset(fm.m->aac.over,0,sizeof fm.m->aac.over); memset(fm.hist,0,sizeof fm.hist);
+    if(!os->sound_aac(0,0))memset(fm.m->aac.over,0,sizeof fm.m->aac.over); /* else the ring stands there */
+    memset(fm.hist,0,sizeof fm.hist);
 }
 static unsigned film_size(unsigned i){ return fm.size?be32(fm.size+i*fm.step):fm.fixed; }
 static int film_moov(void){
     unsigned len; const unsigned char *p=find_box(fm.m->box,fm.have,"esds",&len),*c=p?find_config(p,len,&len):0;
-    if(!c||aac_open(&fm.m->aac,c,(int)len))return 0;
+    if(!c)return 0;
+    if(os->sound_aac(0,0)){ /* MEASURING: sent as it is, only AAC-LC 44.1 stereo. aac_open() would wipe the ring, which stands in it */
+        if(len<2||c[0]!=0x12||(c[1]&0xF8)!=0x10)return 0;
+        p=find_box(fm.m->box,fm.have,"trex",&len); trex_size=p&&len>=20?be32(p+16):0;
+        fm.open=1; return 1;
+    }
+    if(aac_open(&fm.m->aac,c,(int)len))return 0;
     if(fm.m->aac.rate_index==7)fm.up=2; else if(fm.m->aac.rate_index!=4)return 0; /* the headphones get 44.1 kHz */
-    if(os->sound_aac(0,0)&&(fm.up==2||fm.m->aac.channels!=2))return 0; /* MEASURING: sent as it is, only 44.1 stereo */
     p=find_box(fm.m->box,fm.have,"trex",&len); trex_size=p&&len>=20?be32(p+16):0;
     fm.open=1; return 1;
 }

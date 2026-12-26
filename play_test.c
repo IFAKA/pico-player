@@ -56,6 +56,11 @@ static void s_write(const int16_t *lr,int n){
     memcpy(fifo+2*waiting_n,lr,(size_t)n*4); waiting_n+=(unsigned)n;
     if(rtt)__atomic_add_fetch(&cpu_owed,11,__ATOMIC_RELAXED); /* half a HE-AAC frame */
 }
+static int s_aac(const uint8_t *au,int n){ /* AAC_RAW=FILE: `bt aac on`; the frames go to FILE, silence to the headphones */
+    static FILE *f; const char *to=getenv("AAC_RAW"); if(!to)return 0;
+    if(au){static const int16_t quiet[2048]; if(!f)f=fopen(to,"wb"); unsigned char h[2]={n>>8,n}; fwrite(h,1,2,f); fwrite(au,1,(size_t)n,f); fflush(f); s_write(quiet,1024);}
+    return 1;
+}
 
 static unsigned frames; static void count(void){fprintf(stderr,"frames %u\n",frames);}
 static const char *script; static unsigned key_at; static int pending,shots; static const char *outdir;
@@ -203,7 +208,7 @@ int main(int argc,char **argv){
         .screen=c_screen,.blit=c_blit,.link_open=c_open,.link_send=c_send,.link_recv=c_recv,.link_close=c_close,
         .lend=c_lend,.core1_start=c_core1_start,.core1_stop=c_core1_stop,.read_byte=c_read_byte,.speed=c_speed,.window=c_window,.pixels=c_pixels,.load=c_load,.save=c_save,
         .sound_start=s_start,.sound_state=s_state,.sound_name=s_name,.sound_play=s_play,.sound_drop=s_drop,.sound_played=s_played,
-        .sound_poll=s_poll,.sound_volume=s_volume,.sound_room=s_room,.sound_write=s_write};
+        .sound_poll=s_poll,.sound_volume=s_volume,.sound_room=s_room,.sound_write=s_write,.sound_aac=s_aac};
     int r=app_head.run(&core,argv[4]);
     c_core1_stop(); count(); if(rtt)fprintf(stderr,"unread at most %llu\n",unread); fprintf(stderr,"end %d at %u\n",r,now); shot(); return 0;
 }
