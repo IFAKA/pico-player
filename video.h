@@ -254,7 +254,7 @@ static int watch(void){
             if(dead){load_end(); trouble("connection lost"); return A_FAILED;}
             if(!started&&os->millis()-begun_at>30000u){load_end(); trouble("no picture came"); return A_FAILED;}
             pump(); film_tick(1000); keys(); os->sleep(1);
-            if(os->millis()-waited>250&&qr==qw)film_hold(); /* no picture: the sound waits for it */
+            if(os->millis()-waited>250&&qr==qw){st.nopic+=film_run; film_hold();} /* no picture: the sound waits for it */
             if(film&&!film_run&&qr!=qw&&os->millis()-waited>8000u)film_lose("no sound came");
             if(started&&!stalled&&os->millis()-waited>700){osd_open(); status("buffering..."); stalled=1; waited=os->millis();}
         }
@@ -262,7 +262,7 @@ static int watch(void){
         if(!started){ started=1; load_end(); if(!film)wait_sound(); continue; } /* a key may have jumped meanwhile: look again */
         barrier(); {const pic_t *p=&q[qr&3]; fy=p->y;fuv=p->uv;fys=p->ys;fuvs=p->uvs;fw=p->w;fh=p->h;fdue=p->due;}
         unsigned now=os->millis(),ms=(unsigned)(fdue*(uint64_t)frame_us/1000);
-        if(film_run&&film_dry()){film_hold(); continue;} /* no sound: the picture waits for it */
+        if(film_run&&film_dry()){st.dry++; film_hold(); continue;} /* no sound: the picture waits for it */
         int clocked=film&&!(fm.ended&&sound_room()==fm.most); /* sound over before the picture: the clock goes on alone */
         if(!clocked)film_hold();
         if(clocked){
@@ -295,7 +295,13 @@ static int watch(void){
             osd_on=0; hinted=0;
         }
         clock_line(); frozen=want_pause; /* about to pause: the decoder must leave this picture alone */
-        if(frozen||(!skip&&(!cover||dirty)))show(); /* a cover does not move: only when the clock or the controls change */
+        st.skip+=skip;
+        if(frozen||(!skip&&(!cover||dirty))){unsigned from=os->millis(); show(); st.shown++; st.show_ms+=os->millis()-from;}
+        if(film&&os->millis()-st.at>=5000u){ /* to the computer: USB, kept by PICOOS_LOG */
+            char b[200]; snprintf(b,sizeof b,"\r\nstats: ms %u dry %u nopic %u video %u sound %u asks %u waited %u aac %u/%u show %u/%u skip %u ahead %u\r\n",
+                (unsigned)(os->millis()-st.at),st.dry,st.nopic,st.got[0],st.got[1],st.asks,st.waited,st.aac_ms,st.aac_n,st.show_ms,st.shown,st.skip,(unsigned)(qw-qr));
+            tell(b); memset(&st,0,sizeof st); st.at=os->millis();
+        } /* a cover does not move: only when the clock or the controls change */
         if(dirty){paint_sides(); dirty=0;}
         if(frozen){want_pause=0; pause_play(); frozen=0;}
         static unsigned told; /* twice a second, unseen: which moment is on the screen, for the computer's sound */

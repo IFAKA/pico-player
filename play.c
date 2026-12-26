@@ -248,6 +248,8 @@ static int connect_media(void){ /* ask for everything from byte `got` on; 1 = it
     shut(); return 0;
 }
 static void relink(unsigned at){shut(); linked=0; retry_at=at;}
+/* MEASURING why a video's sound stutters; goes once that is known */
+static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip;} st;
 static void pump_two(void){ /* the same for turns.h: one connection, kept, a piece of each file in turn */
     if(turns_over(0)&&!over){over=1; wake();}
     if(dead){wake(); return;}
@@ -264,13 +266,16 @@ static void pump_two(void){ /* the same for turns.h: one connection, kept, a pie
         static char tail[256]; int t=turns_next(tail,sizeof tail,host); heard_at=now;
         if(t<0)return; /* the rings are full: silence is ours */
         const char *at=t?tk[1].path:path;
+        st.asks++; st.asked_at=now;
         if(os->link_send("GET ",4)!=PLAT_OK||os->link_send(at,strlen(at))!=PLAT_OK||os->link_send(tail,strlen(tail))!=PLAT_OK){relink(now); return;}
     }
     for(int i=0;i<4&&tn.asked;i++){
         long k=os->link_recv(chunk,sizeof chunk,0);
         if(k<0||(!k&&now-heard_at>8000u)){relink(now); return;}
         if(!k)return;
+        st.got[tn.turn]+=(unsigned)k;
         int r=turns_feed(chunk,(unsigned)k);
+        if(!tn.asked)st.waited+=os->millis()-st.asked_at;
         if(r){
             if(r>0&&tn.turn==1)tk[1].off=1; /* refused: the picture goes on alone */
             else if(r>0&&head[9]=='3'){ /* the picture's file moved */
@@ -328,8 +333,6 @@ static void *box_alloc(size_t n){return songs?n<=sizeof mem.m.box?mem.m.box:NULL
 #define free(p) ((void)(p))
 #include "demux.h"
 #include "song.h"
-/* MEASURING why a video's sound stutters; goes once that is known */
-static struct {unsigned at,dry,nopic,got[2],asks,waited,asked_at,aac_ms,aac_n,show_ms,shown,skip;} st;
 #include "film.h"
 _Static_assert(sizeof(struct film)<=SOUNDS,"the sound does not fit its memory");
 #define film_mem ((struct film *)mem.v.sound)
