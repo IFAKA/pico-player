@@ -38,11 +38,7 @@ int sound_room(void){return os->sound_room();}
 void sound_write(const int16_t *lr,int n){os->sound_write(lr,n);}
 
 /* ---- the screen ---- */
-#define C_WHITE 0xFFFF
-#define C_GREY 0xADF9
-#define C_DIM 0x7C72
-#define C_CYAN 0x073F
-#define C_TRACK 0x29E8
+#include "ui.h"
 static uint16_t line[2][LCD_W*2];
 static int lcd_busy;
 static void lcd_blit(int x,int y,int w,int h,const uint8_t *px){os->blit(x,y,w,h,px);}
@@ -56,7 +52,7 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
     static uint8_t px[6*2*8*2*2];
     for(;*t&&x+6*sc<=LCD_W;x+=6*sc){
         int w=6*sc,h=8*sc,n=0; const uint8_t *g=letter(&t);
-        for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:0; px[n++]=on?fg&255:0;}
+        for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:fg?0:255; px[n++]=on?fg&255:fg?0:255;}
         os->blit(x,y,w,h,px);
     }
 }
@@ -77,23 +73,16 @@ static void animate(void){
 void load_end(void),wait_say(const char *a,const char *b),load_say(const char *t),grid_wait(const char *rows);
 #include "grid.h"
 
-static void notice(const char *t){
-    char b[27]; int n=strlen(t); if(n>26)n=26; int pad=(26-n)/2;
-    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,LCD_H/2-8,2,b,C_WHITE);
-}
 static int song_screen; /* the cover is up: words go under it */
-static void song_say(const char *t){
-    char b[54]; int n=strlen(t); if(n>53)n=53; int pad=(53-n)/2;
-    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,53-n-pad,""); text(1,166,1,b,C_GREY);
-}
+static void song_say(const char *t);
 static void status(const char *t){
     if(waiting){ char a[17]; const char *b=strlen(t)>16?strchr(t,' '):0; snprintf(a,sizeof a,"%.*s",b?(int)(b-t):16,t); wait_say(a,b?b+1:""); }
     else if(loading)load_say(t);
     else if(song_screen)song_say(t);
-    else notice(t);
+    else bar(t,STOP_KEYS);
 }
 static void trouble(const char *why){ /* the reason stays for 3 s */
-    load_end(); lcd_bar(0,1,0); rect(0,LCD_H-14,LCD_W,4,0xF800); notice(why);
+    char b[54]; snprintf(b,sizeof b,"music: %s",why); load_end(); lcd_bar(0,1,0); bar(b,"");
     os->sleep(3000);
 }
 
@@ -149,7 +138,7 @@ static int dial(const char *to){
 static int online(void){ /* picoos joins the Wi-Fi by itself; 0 = still not, or a key ended the wait */
     unsigned from=os->millis();
     while(os->wifi_state()!=PLAT_WIFI_UP){
-        status("JOINING WI-FI");
+        status("joining Wi-Fi...");
         if(stopped()||os->millis()-from>30000u)return 0;
         os->sleep(20);
     }
@@ -281,40 +270,33 @@ static struct {unsigned char repeat,shuffle,volume; unsigned seed;} mode={0,0,2,
 #define SEED (mode.shuffle?mode.seed|1:0)
 
 /* ---- the song screen ---- */
-static const uint8_t ic_play[7]={0x60,0x78,0x7E,0x7F,0x7E,0x78,0x60},ic_pause[7]={0x66,0x66,0x66,0x66,0x66,0x66,0x66},
-    ic_wait[7]={0x7F,0x22,0x14,0x08,0x14,0x22,0x7F},ic_next[7]={0x45,0x65,0x75,0x7F,0x75,0x65,0x45},ic_list[7]={0x7F,0,0,0x7F,0,0,0x7F},
-    ic_search[7]={0x38,0x44,0x44,0x44,0x38,0x06,0x03},ic_quit[7]={0x41,0x22,0x14,0x08,0x14,0x22,0x41};
 static void dot(uint16_t *o,int x,int w,int fg){ for(int i=x;i<x+w;i++)if(i>=0&&i<LCD_W)o[i]=__builtin_bswap16((uint16_t)fg); }
 static void put_text(uint16_t *o,int r,int x,const char *t,int fg){
     if(r<0||r>6)return;
     for(;*t&&x<=LCD_W-6;x+=6){ const uint8_t *g=letter(&t); for(int k=0;k<5;k++)if(g[k]>>r&1)dot(o,x+k,1,fg); }
 }
-static void put_icon(uint16_t *o,int r,int x,const uint8_t *bits,int sc,int fg){
-    if(r<0||r>=7*sc)return;
-    for(int c=0;c<7;c++)if(bits[r/sc]>>(6-c)&1)dot(o,x+c*sc,sc,fg);
-}
 static void clock_text(char *t,unsigned sec){
     if(sec>=3600)snprintf(t,12,"%u:%02u:%02u",sec/3600,sec/60%60,sec%60); else snprintf(t,12,"%u:%02u",sec/60,sec%60);
 }
-static void paint(int state){ /* the 64 rows under the cover */
-    char now[12],len[12]=""; unsigned ms=song_ms(); int bar=0;
+static const char *msg="";
+static void paint(void){ /* the 64 rows under the cover */
+    char now[12],len[12]="",line1[54]; unsigned ms=song_ms(); int fill=0;
     clock_text(now,ms/1000);
-    if(totalms){clock_text(len,totalms/1000); bar=ms>=totalms?LCD_W-16:(int)((long long)ms*(LCD_W-16)/totalms);}
-    static const struct {int x; const uint8_t *icon; const char *key;} hint[]={{100,ic_next,"n"},{140,ic_list,"b"},{180,ic_search,"/"},{220,ic_quit,"q"}};
+    if(totalms){clock_text(len,totalms/1000); fill=ms>=totalms?LCD_W-16:(int)((long long)ms*(LCD_W-16)/totalms);}
+    play_bar(line1,now,len,msg,"n next  / search  b back  q quit");
     for(int y=LCD_H-64;y<LCD_H;y++){
         uint16_t *o=line[0]; memset(o,0,LCD_W*2);
-        put_text(o,y-(LCD_H-58),8,title,C_WHITE); put_text(o,y-(LCD_H-46),8,by,C_GREY);
-        if(y>=LCD_H-26&&y<LCD_H-23){dot(o,8,LCD_W-16,C_TRACK); dot(o,8,bar,C_CYAN);}
-        put_text(o,y-(LCD_H-13),8,now,C_WHITE); put_text(o,y-(LCD_H-13),LCD_W-8-6*(int)strlen(len),len,C_GREY);
-        put_icon(o,y-(LCD_H-17),56,state==SONG_PLAYING?ic_play:state==SONG_PAUSED?ic_pause:ic_wait,2,C_CYAN);
-        for(int i=0;i<4;i++){ put_icon(o,y-(LCD_H-13),hint[i].x,hint[i].icon,1,C_DIM); put_text(o,y-(LCD_H-13),hint[i].x+10,hint[i].key,C_DIM); }
+        put_text(o,y-(LCD_H-58),8,title,UI_INK); put_text(o,y-(LCD_H-46),8,by,UI_GREY);
+        if(y>=LCD_H-18&&y<LCD_H-15){dot(o,8,LCD_W-16,UI_GREY); dot(o,8,fill,UI_INK);}
+        if(y>=LCD_H-9){dot(o,0,LCD_W,UI_INK); put_text(o,y-(LCD_H-8),1,line1,UI_PAPER);}
         os->blit(0,y,LCD_W,1,(const uint8_t *)o);
     }
 }
+static void song_say(const char *t){ msg=t; paint(); }
 #define COVER 160
 static void cover(unsigned n){ /* the square middle of the video's picture, from ring */
     load_end(); lcd_bar(0,1,0);
-    if(!n||!thumb_read(ring,n)){rect((LCD_W-COVER)/2,4,COVER,COVER,0x2104); return;}
+    if(!n||!thumb_read(ring,n)){rect((LCD_W-COVER)/2,4,COVER,COVER,UI_GREY); return;}
     int h=T->h_,w=T->w,side=h<w?h:w; uint16_t *o=line[0];
     for(int y=0;y<COVER;y++){
         const uint16_t *s=T->px+((h-side)/2+y*side/COVER)*w+(w-side)/2;
@@ -322,14 +304,13 @@ static void cover(unsigned n){ /* the square middle of the video's picture, from
         os->blit((LCD_W-COVER)/2,4+y,COVER,1,(const uint8_t *)o);
     }
 }
-static void volume_say(void){ char b[54]; snprintf(b,sizeof b,"volume %d    -/= change    space pause    h l jump",mode.volume*10); song_say(b); }
+static void volume_say(void){ static char b[16]; snprintf(b,sizeof b,"volume %d",mode.volume*10); song_say(b); }
 static void say_state(int s){
-    char b[54];
-    if(os->wifi_state()!=PLAT_WIFI_UP&&(s==SONG_BUFFERING||s==SONG_LOADING))song_say("no network");
-    else if(s==SONG_CONNECTING){snprintf(b,sizeof b,"connecting to %.30s",sound_name()); song_say(b);}
-    else if(s==SONG_GONE){snprintf(b,sizeof b,"%.20s is not there: switch it on, then space",sound_name()); song_say(b);}
-    else if(s==SONG_PLAYING)volume_say();
-    else song_say(s==SONG_LOADING?"loading":s==SONG_BUFFERING?"buffering":s==SONG_PAUSED?"paused    space plays":"");
+    static char b[54];
+    if(os->wifi_state()!=PLAT_WIFI_UP&&(s==SONG_BUFFERING||s==SONG_LOADING))msg="no network";
+    else if(s==SONG_CONNECTING){snprintf(b,sizeof b,"connecting to %.20s...",sound_name()); msg=b;}
+    else if(s==SONG_GONE){snprintf(b,sizeof b,"%.18s not there: space retries",sound_name()); msg=b;}
+    else msg=s==SONG_LOADING?"loading...":s==SONG_BUFFERING?"buffering...":s==SONG_PAUSED?"paused":"";
 }
 
 /* ---- the lists: what comes next ---- */
@@ -359,7 +340,7 @@ static int take(const char *link){ /* 1 = it is now the song */
 static int search_page(void){
     char *rows=(char *)ring,*every=(char *)ring+8192; int again;
     _Static_assert(8192+ALL_CAP<=RING,"ring");
-    linked=0; status("SEARCHING");
+    linked=0; status("searching...");
     yts_start(rows,LIST_CAP,qpage,query);
     do{
         again=0;
@@ -423,15 +404,15 @@ static void song_keys(void){
     if(!c)return;
     if(c=='+')c='=';
     if(c=='q'||c==3)act=A_QUIT;
-    else if(c=='b')act=A_BACK;
+    else if(c=='b'||c==27)act=A_BACK;
     else if(c=='/')act=A_SEARCH;
     else if(c=='n')act=A_NEXT;
     else if(c=='p')act=A_PREV;
     else if(c=='a'||c=='i'){seek_ms=c; act=A_ABOUT;}
-    else if(c=='r'){mode.repeat=(mode.repeat+1)%3; song_say(mode.repeat==1?"REPEAT SONG":mode.repeat==2?"REPEAT ALL":"REPEAT OFF");}
-    else if(c=='s'){mode.shuffle^=1; mode.seed=os->millis()*2654435761u; song_say(mode.shuffle?"SHUFFLE ON":"SHUFFLE OFF");}
+    else if(c=='r'){mode.repeat=(mode.repeat+1)%3; song_say(mode.repeat==1?"repeat song":mode.repeat==2?"repeat all":"repeat off");}
+    else if(c=='s'){mode.shuffle^=1; mode.seed=os->millis()*2654435761u; song_say(mode.shuffle?"shuffle on":"shuffle off");}
     else if(c=='-'||c=='='){ int v=mode.volume+(c=='-'?-1:1); mode.volume=(unsigned char)(v<0?0:v>10?10:v); sound_volume(mode.volume*10); volume_say(); }
-    else if(c=='\t')song_say("no list while a song plays: b goes to it");
+    else if(c=='\t')song_say("no list while a song plays");
     else if(c==' '){
         if(sound_state()==SOUND_GONE)sound_start(speaker,SPEAKER); /* try the headphones again */
         else paused^=1;
@@ -445,8 +426,8 @@ static void tick(void){ /* the network, the sound, the keys and the screen: from
     sound_play(song_flows(all_in)&&!paused);
     int s=song_state(all_in,paused,os->millis());
     if(s!=shown){shown=s; say_state(s); dirty=1;}
-    if(song_ms()/1000!=shown_sec){shown_sec=song_ms()/1000; dirty=1;}
-    if(dirty){dirty=0; paint(s);}
+    if(song_ms()/1000!=shown_sec){shown_sec=song_ms()/1000; say_state(s); dirty=1;}
+    if(dirty){dirty=0; paint();}
 }
 static int get(void *p,unsigned n){
     unsigned char *d=p; fpos+=n;
@@ -484,15 +465,15 @@ static int play_one(int cell){
     act=A_NONE; paused=0; all_in=0; shown=-1; shown_sec=~0u;
     remember(); sound_drop();
     if(cell<0){lcd_bar(0,1,0);}
-    load_start(title,cell); status("FINDING SONG"); song_screen=1;
+    load_start(title,cell); status("finding song..."); song_screen=1;
     if(!online())return act?act:(trouble("no Wi-Fi"),A_FAILED);
     song_version();
     if(act)return act;
     char at[40]; snprintf(at,sizeof at,"/vi/%.11s/default.jpg",ask);
     unsigned n=picture("i.ytimg.com",at);
-    cover(n); paint(SONG_LOADING); song_say("asking YouTube");
+    cover(n); song_say("asking YouTube...");
     if(!player_url())return act?act:(song_say("YouTube said no"),os->sleep(3000),A_FAILED);
-    song_say("loading");
+    song_say("loading...");
     is_song=0; segs=0; totalms=0; setlen=0; fpos=0; trex_size=0; timed=0;
     song_begin(pictures+SONG_AT,os->millis()); sound_volume(mode.volume*10);
     open_from(0); pump(); /* the first handshake from here, not from deep inside the decoder: the stack is picoos's */
@@ -522,7 +503,7 @@ static int play(int cell){
         int how=play_one(cell); cell=-1;
         sound_play(0); sound_drop(); shut(); linked=0;
         if(how==A_QUIT||how==A_BACK||how==A_SEARCH||how==A_ABOUT||how==A_FAILED)break;
-        act=A_NONE; status(how==A_PREV?"PREVIOUS":"NEXT");
+        act=A_NONE; status(how==A_PREV?"previous":"next");
         if(how==A_ENDED&&mode.repeat==1)continue;
         if(how==A_PREV?go_prev():go_next())continue;
         if(act){how=act; break;}
@@ -536,10 +517,9 @@ static int play(int cell){
 /* ---- the search box and the grid ---- */
 static void box_draw(const char *words,int up){
     char b[124];
-    text(4,LCD_H/2-40,2,"search YouTube Music:",C_GREY);
-    snprintf(b,sizeof b,"%s_%25s",box_tail(words,25),""); text(4,LCD_H/2-8,2,b,C_WHITE);
-    text(4,LCD_H-40,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
-    text(4,LCD_H-18,1,"Enter search   Esc back",C_DIM);
+    text(4,LCD_H/2-40,2,"search YouTube Music",UI_GREY);
+    snprintf(b,sizeof b,"%s_%25s",box_tail(words,25),""); text(4,LCD_H/2-8,2,b,UI_INK);
+    bar(up?"":"joining Wi-Fi...","enter search  esc back");
 }
 static int ask_words(void){ /* 1 = query is new, 0 = left */
     char words[95]=""; int up=-1,changed=1;
@@ -627,7 +607,7 @@ static int run(const struct core *core,const char *words){
     unsigned volume_was=mode.volume;
     act=A_NONE; queue[0]=0; list[0]=0;
     sound_start(speaker,SPEAKER);
-    if(sound_state()==SOUND_NONE){trouble("no headphones: bt sound"); return PLAT_ENODEV;}
+    if(sound_state()==SOUND_NONE){trouble("no headphones, type bt sound"); return PLAT_ENODEV;}
     sound_volume(mode.volume*10);
     snprintf(query,sizeof query,"%s",*words?words:"\x02");
     qpage=0;

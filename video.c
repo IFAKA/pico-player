@@ -46,11 +46,7 @@ static unsigned char nal[NAL_MAX+8] __attribute__((aligned(4)));
 static uint32_t stack1[2048];
 
 /* ---- the screen ---- */
-#define C_WHITE 0xFFFF
-#define C_GREY 0xADF9
-#define C_DIM 0x7C72
-#define C_CYAN 0x073F
-#define C_TRACK 0x29E8
+#include "ui.h"
 static uint16_t line[2][LCD_W*2];
 static int lcd_busy;
 static void lcd_blit(int x,int y,int w,int h,const uint8_t *px){os->blit(x,y,w,h,px);}
@@ -64,7 +60,7 @@ static void text(int x,int y,int sc,const char *t,int fg){ /* 5x7 letters, sc ti
     static uint8_t px[6*2*8*2*2];
     for(;*t&&x+6*sc<=LCD_W;x+=6*sc){
         int w=6*sc,h=8*sc,n=0; const uint8_t *g=letter(&t);
-        for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:0; px[n++]=on?fg&255:0;}
+        for(int r=0;r<h;r++)for(int k=0;k<w;k++){int on=k/sc<5&&r/sc<7&&(g[k/sc]>>(r/sc)&1); px[n++]=on?fg>>8:fg?0:255; px[n++]=on?fg&255:fg?0:255;}
         os->blit(x,y,w,h,px);
     }
 }
@@ -85,15 +81,12 @@ static void animate(void){
 void load_end(void),wait_say(const char *a,const char *b),load_say(const char *t),grid_wait(const char *rows);
 #include "grid.h"
 
-static void notice(const char *t){
-    char b[27]; int n=strlen(t); if(n>26)n=26; int pad=(26-n)/2;
-    snprintf(b,sizeof b,"%*s%.*s%*s",pad,"",n,t,26-n-pad,""); text(4,LCD_H/2-8,2,b,C_WHITE);
-}
+static char query[100]; static int is_music;
 static void trouble(const char *why){ /* the reason stays for 3 s */
 #ifdef HOSTLOG
     fprintf(stderr,"trouble %s\n",why);
 #endif
-    load_end(); lcd_bar(0,1,0); rect(0,LCD_H-14,LCD_W,4,0xF800); notice(why);
+    char b[54]; snprintf(b,sizeof b,"%s: %s",query[0]==3?"pins":is_music?"music":"yt",why); load_end(); lcd_bar(0,1,0); bar(b,"");
     os->sleep(3000);
 }
 
@@ -137,7 +130,7 @@ static unsigned char ring[RING]; static volatile unsigned rd,wr;
 #define LIST_CAP 3840
 _Static_assert(LIST_CAP<=RING,"rows are gathered in the ring");
 static char list[LIST_CAP];
-static char query[100]; static int qpage;
+static int qpage;
 static char request[3072];
 
 /* ---- network: the one connection ---- */
@@ -152,7 +145,7 @@ static void status(const char *t);
 static int online(void){ /* picoos joins the Wi-Fi by itself; 0 = still not, or a key ended the wait */
     unsigned from=os->millis();
     while(os->wifi_state()!=PLAT_WIFI_UP){
-        status("JOINING WI-FI");
+        status("joining Wi-Fi...");
         if(stopped()||os->millis()-from>30000u)return 0;
         os->sleep(20);
     }
@@ -382,18 +375,14 @@ static void start_at(unsigned byte,unsigned ms){
 
 /* ---- while a video plays ---- */
 static char vid[12],ask[12],title[44],by[28],next_link[64];
-static int is_music;
 static int dw=LCD_W,dh=LCD_W*9/16,px0,py0; /* the picture on the screen: the video's own shape, as big as fits it */
-static int hinted,osd_on,dirty,want_pause,frozen,state,cover,stalled; /* state: 0 playing, 1 paused, 2 waiting */
+static int hinted,osd_on,dirty,want_pause,frozen,cover,stalled;
+static const char *msg="";
 static int16_t ty[256],tv_r[256],tv_g[256],tu_g[256],tu_b[256]; static uint16_t xs[LCD_W];
 static const uint8_t *fy,*fuv; static int fys,fuvs,fw,fh; static unsigned fdue; /* the one on the screen */
 static unsigned t0; static int started; static unsigned lastsec; static unsigned osd_until;
 static char now_text[12],len_text[12]; static int bar_w;
 static inline int c8(int v){return v<0?0:v>255?255:v;}
-/* The controls, as in the drawing: 7x7 icons, a bit a pixel, the left one highest. */
-static const uint8_t ic_play[7]={0x60,0x78,0x7E,0x7F,0x7E,0x78,0x60},ic_pause[7]={0x66,0x66,0x66,0x66,0x66,0x66,0x66},
-    ic_wait[7]={0x7F,0x22,0x14,0x08,0x14,0x22,0x7F},ic_next[7]={0x45,0x65,0x75,0x7F,0x75,0x65,0x45},ic_list[7]={0x7F,0,0,0x7F,0,0,0x7F},
-    ic_search[7]={0x38,0x44,0x44,0x44,0x38,0x06,0x03},ic_quit[7]={0x41,0x22,0x14,0x08,0x14,0x22,0x41};
 static void put_rect(uint16_t *o,int sy,int x0,int w,int x,int y,int rw,int rh,int fg){
     if(sy<y||sy>=y+rh)return;
     for(int i=x-x0;i<x-x0+rw;i++)if(i>=0&&i<w)o[i]=__builtin_bswap16((uint16_t)fg);
@@ -405,24 +394,18 @@ static void put_text(uint16_t *o,int sy,int x0,int w,int x,int y,const char *t,i
         for(int k=0;k<5;k++)if(g[k]>>r&1)put_rect(o,sy,x0,w,x+k,sy,1,1,fg);
     }
 }
-static void put_icon(uint16_t *o,int sy,int x0,int w,int x,int y,const uint8_t *bits,int sc,int fg){
-    if(sy<y||sy>=y+7*sc)return;
-    for(int c=0;c<7;c++)if(bits[(sy-y)/sc]>>(6-c)&1)put_rect(o,sy,x0,w,x+c*sc,sy,sc,1,fg);
-}
+static void play_bar(char *,const char *,const char *,const char *,const char *);
 static int in_zone(int sy){ return sy>=(cover?LCD_H-64:LCD_H-32)||(!cover&&sy<30&&title[0]); }
 /* one screen row, pixels x0..x0+w-1: darkened under the controls, then the controls */
 static void __attribute__((noinline)) overlay(uint16_t *o,int sy,int x0,int w){
     if(!osd_on||!in_zone(sy))return;
     for(int i=0;i<w;i++)o[i]=__builtin_bswap16((uint16_t)((__builtin_bswap16(o[i])>>2)&0x39E7));
-    if(cover){put_text(o,sy,x0,w,8,LCD_H-58,title,C_WHITE); put_text(o,sy,x0,w,8,LCD_H-46,by,C_GREY);}
-    else{put_text(o,sy,x0,w,8,6,title,C_WHITE); put_text(o,sy,x0,w,8,18,by,C_GREY);}
-    put_rect(o,sy,x0,w,8,LCD_H-26,LCD_W-16,3,C_TRACK); put_rect(o,sy,x0,w,8,LCD_H-26,bar_w,3,C_CYAN);
-    put_text(o,sy,x0,w,8,LCD_H-13,now_text,C_WHITE); put_text(o,sy,x0,w,LCD_W-8-6*(int)strlen(len_text),LCD_H-13,len_text,C_GREY);
-    put_icon(o,sy,x0,w,56,LCD_H-17,state==0?ic_play:state==1?ic_pause:ic_wait,2,C_CYAN);
-    static const struct {int x; const uint8_t *icon; const char *key;} hint[]={{100,ic_next,"n"},{140,ic_list,"b"},{180,ic_search,"/"},{220,ic_quit,"q"}};
-    for(int i=0;i<4;i++){
-        if(i==0&&!next_link[0])continue;
-        put_icon(o,sy,x0,w,hint[i].x,LCD_H-13,hint[i].icon,1,C_DIM); put_text(o,sy,x0,w,hint[i].x+10,LCD_H-13,hint[i].key,C_DIM);
+    if(cover){put_text(o,sy,x0,w,8,LCD_H-58,title,UI_INK); put_text(o,sy,x0,w,8,LCD_H-46,by,UI_GREY);}
+    else{put_text(o,sy,x0,w,8,6,title,UI_INK); put_text(o,sy,x0,w,8,18,by,UI_GREY);}
+    put_rect(o,sy,x0,w,8,LCD_H-18,LCD_W-16,3,UI_GREY); put_rect(o,sy,x0,w,8,LCD_H-18,bar_w,3,UI_INK);
+    if(sy>=LCD_H-9){
+        char b[54]; play_bar(b,now_text,len_text,msg,next_link[0]?"n next  / search  b back  q quit":"n next  / search  b back  q quit"+8);
+        put_rect(o,sy,x0,w,0,sy,LCD_W,1,UI_INK); put_text(o,sy,x0,w,1,LCD_H-8,b,UI_PAPER);
     }
 }
 static void show(void){
@@ -459,10 +442,10 @@ static void status(const char *t){ /* loading: words; with a picture: the icon b
     if(!started){
         if(waiting){ char a[17]; const char *b=strlen(t)>16?strchr(t,' '):0; snprintf(a,sizeof a,"%.*s",b?(int)(b-t):16,t); wait_say(a,b?b+1:""); }
         else if(loading)load_say(t);
-        else notice(t);
+        else bar(t,STOP_KEYS);
         return;
     }
-    state=!*t?0:!strcmp(t,"PAUSED")?1:2; redraw();
+    msg=t; redraw();
 }
 static unsigned shown_ms(void){return (unsigned)(fdue*(uint64_t)frame_us/1000);}
 static void clock_text(char *t,unsigned sec){
@@ -484,7 +467,7 @@ static void seek(int by){
     if(!segs||!started)return;
     int at=(int)shown_ms()+by; if(at<0)at=0;
     unsigned i=seg_at(at);
-    osd_open(); osd_update(segms[i]); status("JUMPING"); stalled=1;
+    osd_open(); osd_update(segms[i]); status("jumping..."); stalled=1;
     os->core1_stop(); t0=0; start_at(segoff[i],segms[i]);
 }
 static int sound; /* what the computer said about its sound: 1 asked, 2 it is loading, 3 start */
@@ -514,7 +497,7 @@ static void keys(void){ /* space pauses; left and right (h l) jump 10 s, down an
 }
 static void pause_play(void){
     unsigned from=os->millis();
-    tell("\033]7777;p\007"); osd_open(); status("PAUSED");
+    tell("\033]7777;p\007"); osd_open(); status("paused");
     while(!act){
         pump(); os->sleep(5);
         int c=key();
@@ -534,7 +517,7 @@ static void wait_sound(void){ /* the first picture is ready: hold it until the c
 /* The video from its address to its last picture. Returns what ended it */
 static int watch(void){
     int pfw=0,pfh=0;
-    started=0; hinted=osd_on=dirty=want_pause=frozen=stalled=cover=state=0; t0=0; fdue=0;
+    started=0; hinted=osd_on=dirty=want_pause=frozen=stalled=cover=0; msg=""; t0=0; fdue=0;
     segs=0; totalms=0; setlen=0; stride=1; frame_us=33333; timescale=0; timed=0; is_song=0; trex_size=0;
     start_at(0,0);
     unsigned begun_at=os->millis();
@@ -546,7 +529,7 @@ static int watch(void){
             if(dead){load_end(); trouble("connection lost"); return A_FAILED;}
             if(!started&&os->millis()-begun_at>30000u){load_end(); trouble("no picture came"); return A_FAILED;}
             pump(); keys(); os->sleep(1);
-            if(started&&!stalled&&os->millis()-waited>700){osd_open(); status("BUFFERING"); stalled=1; waited=os->millis();}
+            if(started&&!stalled&&os->millis()-waited>700){osd_open(); status("buffering..."); stalled=1; waited=os->millis();}
         }
         if(act)break;
         if(!started){ started=1; load_end(); wait_sound(); continue; } /* a key may have jumped meanwhile: look again */
@@ -565,7 +548,7 @@ static int watch(void){
             dh&=~1; if(dh<2)dh=2; if(dw<2)dw=2; if(dw>LCD_W)dw=LCD_W;
             px0=(LCD_W-dw)/2; py0=(LCD_H-dh)/2;
             for(int x=0;x<dw;x++)xs[x]=x*fw/dw;
-            if(has_thumb&&dw==LCD_W){has_thumb=0; rect(0,0,LCD_W,py0,0); rect(0,py0+dh,LCD_W,LCD_H-py0-dh,0);} /* black round it; the picture stays till the video covers it */
+            if(has_thumb&&dw==LCD_W){has_thumb=0; rect(0,0,LCD_W,py0,UI_PAPER); rect(0,py0+dh,LCD_W,LCD_H-py0-dh,UI_PAPER);} /* black round it; the picture stays till the video covers it */
             else lcd_bar(0,1,0); /* black round it; wipes the loading words */
             osd_on=0; hinted=0;
         }
@@ -603,9 +586,9 @@ static int play_one(int cell){
     snprintf(sound_link,sizeof sound_link,"https://%s.youtube.com/watch?v=%.11s",is_music?"music":"www",vid);
     sound_say("snd");
     if(!online())return act?act:(trouble("no Wi-Fi"),A_FAILED);
-    load_step(LCD_W*3/8); status("ASKING YOUTUBE");
+    load_step(LCD_W*3/8); status("asking YouTube...");
     if(!player_url())return act?act:(trouble("YouTube said no"),A_FAILED);
-    load_step(LCD_W*3/4); status("LOADING VIDEO");
+    load_step(LCD_W*3/4); status("loading video...");
     os->speed(1);
     int how=watch();
     os->core1_stop(); shut(); linked=0; os->speed(0);
@@ -625,7 +608,7 @@ static int play(int cell){
         if(how==A_ENDED&&is_music&&step(TRACK_NEXT))continue;
         load_end(); loading_stops=0;
         tell("\033]7777;stop\007");
-        if(how==A_ENDED){ status("THE END"); os->sleep(2000); }
+        if(how==A_ENDED){ status("the end"); os->sleep(2000); }
         act=A_NONE;
         return how==A_QUIT||how==A_SEARCH?how:A_BACK;
     }
@@ -634,10 +617,9 @@ static int play(int cell){
 /* ---- the search box, the list and the grid ---- */
 static void box_draw(const char *words,int music,int up){
     char b[124];
-    text(4,LCD_H/2-40,2,music==3?"search Pinterest:":music?"search YouTube Music:":"search YouTube:",C_GREY);
-    snprintf(b,sizeof b,"%s_%25s",box_tail(words,25),""); text(4,LCD_H/2-8,2,b,C_WHITE);
-    text(4,LCD_H-40,1,up?"Wi-Fi ready     ":"joining Wi-Fi...",up?C_CYAN:C_GREY);
-    text(4,LCD_H-18,1,"Enter search   Esc back",C_DIM);
+    text(4,LCD_H/2-40,2,music==3?"search Pinterest":music?"search YouTube Music":"search YouTube",UI_GREY);
+    snprintf(b,sizeof b,"%s_%25s",box_tail(words,25),""); text(4,LCD_H/2-8,2,b,UI_INK);
+    bar(up?"":"joining Wi-Fi...","enter search  esc back");
 }
 static int ask_words(void){ /* 1 = query is new, 0 = left */
     char words[95]=""; int up=-1,changed=1,music=query[0]==2||query[0]==3?query[0]:0; /* the mark: 2 music, 3 pins */
@@ -655,7 +637,7 @@ static int ask_words(void){ /* 1 = query is new, 0 = left */
 }
 static int search_page(void){ /* one page of the list; 0 = nothing came, the list stays */
     char *rows=(char *)ring;
-    linked=0; status("SEARCHING");
+    linked=0; status("searching...");
     yts_start(rows,LIST_CAP,qpage,query);
     (void)ask_json(query[0]==2?"music.youtube.com":yth_host,yts_request(request,sizeof request,query),yts_feed); /* rows that came are the page, however the answer ended */
     if(act||!ys.lines)return 0;

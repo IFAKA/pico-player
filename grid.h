@@ -4,6 +4,25 @@
 #pragma GCC push_options
 #pragma GCC optimize ("Os") /* the player's slot in flash is nearly full */
 #include <stddef.h>
+#include "ui.h"
+/* The bar (picoos's DESIGN.md): 53 letters, what is going on at the left, `key word` pairs at the right. */
+#define BAR (LCD_H-9)
+#define PLAYER_KEYS "n next  / search  b back  q quit"
+static void __attribute__((unused)) bar_line(char out[54],const char *left,const char *keys){
+    int room=53-(*keys?(int)strlen(keys)+2:0); if(room<0)room=0;
+    snprintf(out,54,"%-*.*s%s%s",room,room,left,*keys?"  ":"",keys);
+}
+void bar(const char *left,const char *keys){
+    char b[54]; bar_line(b,left,keys);
+    rect(0,BAR,LCD_W,1,UI_INK); rect(0,BAR+1,1,8,UI_INK); rect(319,BAR+1,LCD_W-319,8,UI_INK);
+    text(1,BAR+1,1,b,UI_PAPER);
+}
+static void __attribute__((unused)) play_bar(char out[54],const char *now,const char *len,const char *msg,const char *keys){
+    char l[54];
+    if(strlen(msg)>11){ snprintf(l,54,"%s",msg); if(strlen(msg)+2+strlen(keys)>53)keys="b back  q quit"; }
+    else snprintf(l,54,"%s%s%s  %s",now,*len?"/":"",len,msg);
+    bar_line(out,l,keys);
+}
 #define TW LCD_W
 #define TH (LCD_W*9/16)
 #define TY ((LCD_H-TH)/2) /* where the video will be, so the picture turns into it */
@@ -152,7 +171,7 @@ static void frame_of(int i,int colour){
     rect(x-2,y-1,PW+4,1,colour); rect(x-2,y+PH,PW+4,1,colour); rect(x-2,y,2,PH,colour); rect(x+PW,y,2,PH,colour);
 }
 static int dimmed; /* the grid is there, but nothing can be chosen yet: grey, with the waiting box over its middle */
-static void number_of(int i){ char n[2]={'1'+i,0}; text(cell_x(i),cell_y(i),1,n,dimmed?C_DIM:C_WHITE); }
+static void number_of(int i){ char n[2]={'1'+i,0}; text(cell_x(i),cell_y(i),1,n,dimmed?UI_GREY:UI_INK); }
 static void small_show(int i){
     uint16_t *o=(uint16_t*)line[0];
     for(int y=0;y<PH;y++){
@@ -166,24 +185,25 @@ static void cell_show(const char *rows,int i){ /* no rows: the empty shape of a 
     row_t r; char l[18],b[18]; int there=rows&&row_get(rows,i,&r),x=cell_x(i),y=cell_y(i);
     const char *rest=there?r.title:"";
     if(kept>>i&1)small_show(i);
-    else{rect(x,y,PW,PH,rows&&!there?0:0x2104); if(there)number_of(i);}
-    for(int k=0;k<2;k++){ if(k)fit(l,17,rest); else rest=line_of(l,17,rest); snprintf(b,sizeof b,"%-17s",l); text(x,y+57+8*k,1,b,dimmed?C_DIM:C_GREY);}
-    if(!rows){rect(x,y+59,PW-14,4,0x2104); rect(x,y+67,PW/2,4,0x2104);}
+    else{rect(x,y,PW,PH,rows&&!there?UI_PAPER:UI_GREY); if(there)number_of(i);}
+    for(int k=0;k<2;k++){ if(k)fit(l,17,rest); else rest=line_of(l,17,rest); snprintf(b,sizeof b,"%-17s",l); text(x,y+57+8*k,1,b,dimmed?UI_GREY:UI_INK);}
+    if(!rows){rect(x,y+59,PW-14,4,UI_GREY); rect(x,y+67,PW/2,4,UI_GREY);}
 }
+static const char *grid_keys="q quit";
 void grid_mark(const char *rows,int old,int sel,int page){ /* the chosen one: its frame, its words, and the keys */
     row_t r; char a[54],b[54],c[54];
-    if(old>=0)frame_of(old,0);
+    if(old>=0)frame_of(old,UI_PAPER);
     if(!row_get(rows,sel,&r))return;
-    frame_of(sel,C_CYAN);
+    frame_of(sel,UI_INK);
     int box=r.link[0]=='b',music=box||!strncmp(r.link,"https://music",13);
     snprintf(a,sizeof a,"%s%s%s",r.length[0]=='-'?"":r.length,r.length[0]=='-'?"":"  ",r.by);
     snprintf(b,sizeof b,"%-30.30s %-18.18s p%d",fit(c,30,r.title),fit((char[19]){0},18,a),page+1);
-    snprintf(c,sizeof c,"%-53s",b); text(1,LCD_H-17,1,c,C_WHITE);
+    snprintf(c,sizeof c,"%-53s",b); text(1,LCD_H-17,1,c,UI_INK);
     /* songs, albums, artists, playlists have more keys than videos */
-    const char *keys=box?"Enter:open  sart:type  /:search  q:quit":music?"Enter:play e:queue sart:type oi:album /:search q:quit":"Enter:play  1-9:pick  n/p:page  /:search  q:quit";
-    snprintf(b,sizeof b,"%-53s",keys); text(1,LCD_H-8,1,b,C_GREY);
+    grid_keys=box?"sart type  / search  q quit":music?"e queue  sart type  / search  q quit":"1-9 pick  n next  / search  q quit";
+    bar("",grid_keys);
 }
-void grid_say(const char *s){ char b[54]; snprintf(b,sizeof b,"%-53.53s",s); text(1,LCD_H-8,1,b,C_CYAN); } /* until the next move */
+void grid_say(const char *s){ bar(s,grid_keys); } /* until the next move */
 int grid_draw(const char *rows,int page){ /* everything but the pictures: it can be read and used at once. Returns how many */
     row_t r; int n=0; kept=0;
     while(n<9&&row_get(rows,n,&r))n++;
@@ -222,10 +242,10 @@ static void grow(int i){
             lcd_blit(x,y+r,w,1,(const uint8_t*)out);
         }
         /* black where it was and is no longer */
-        if(y>oy)rect(ox,oy,ow,y-oy,0);
-        if(oy+oh>y+h)rect(ox,y+h,ow,oy+oh-y-h,0);
-        if(x>ox)rect(ox,oy,x-ox,oh,0);
-        if(ox+ow>x+w)rect(x+w,oy,ox+ow-x-w,oh,0);
+        if(y>oy)rect(ox,oy,ow,y-oy,UI_PAPER);
+        if(oy+oh>y+h)rect(ox,y+h,ow,oy+oh-y-h,UI_PAPER);
+        if(x>ox)rect(ox,oy,x-ox,oh,UI_PAPER);
+        if(ox+ow>x+w)rect(x+w,oy,ox+ow-x-w,oh,UI_PAPER);
         ox=x; oy=y; ow=w; oh=h;
     }while(t<250);
 }
@@ -240,38 +260,39 @@ static void piece(int x,int w,int colour){
 }
 static bool move(repeating_timer_t *t){
     if(lcd_busy)return true;
-    int tail=(glint+run_w-GLINT)%run_w; piece(glint,8,0xFFFF); piece(tail,8,tail<bar_fill?0xF800:0x4208);
+    int tail=(glint+run_w-GLINT)%run_w; piece(glint,8,UI_PAPER); piece(tail,8,tail<bar_fill?UI_INK:UI_GREY);
     glint=(glint+8)%run_w; return true;
 }
 int loading_screen(void){return loading;}
 void load_end(void){if(animating){cancel_repeating_timer(&anim); animating=0;} loading=0; waiting=0;}
-static void run_at(int x,int y,int w){ rect(x,y,w,3,0x4208); run_x=x; run_y=y; run_w=w; bar_fill=glint=0; animating=add_repeating_timer_ms(-30,move,0,&anim); }
+static void run_at(int x,int y,int w){ rect(x,y,w,3,UI_GREY); run_x=x; run_y=y; run_w=w; bar_fill=glint=0; animating=add_repeating_timer_ms(-30,move,0,&anim); }
 /* The waiting box: the list or grid is drawn at once, empty and grey, and this says what it waits for. It is as wide as
  * the middle column, so the pictures of the other two can come in beside it. status() writes in it. */
 #define BX (LCD_W/2-52)
 #define BY (LCD_H/2-41)
-static void wait_line(int y,const char *s){ char b[18]; int n=strlen(s),l=(16-n)/2; snprintf(b,sizeof b,"%*s%-*s",l,"",16-l,s); text(BX+4+(n&1)*3,y,1,b,C_WHITE); }
+static void wait_line(int y,const char *s){ char b[18]; int n=strlen(s),l=(16-n)/2; snprintf(b,sizeof b,"%*s%-*s",l,"",16-l,s); text(BX+4+(n&1)*3,y,1,b,UI_INK); }
 void wait_say(const char *a,const char *b){ wait_line(BY+9,a); wait_line(BY+21,b); }
 void wait_box(void){
-    load_end(); rect(BX,BY,104,48,C_GREY); rect(BX+1,BY+1,102,46,0); run_at(BX+8,BY+37,88); waiting=1;
+    load_end(); rect(BX,BY,104,48,UI_GREY); rect(BX+1,BY+1,102,46,UI_PAPER); run_at(BX+8,BY+37,88); waiting=1;
 }
-static void way_out(void){ text(4,LCD_H-8,1,"Esc back   q quit",C_DIM); } /* while something loads */
+#define STOP_KEYS "esc stops  q quit"
+static void way_out(void){ bar("",STOP_KEYS); } /* while something loads */
 void grid_wait(const char *rows){ /* rows: the list that is saved, 0 = not known yet */
     load_end(); lcd_bar(0,1,0); kept=0; dimmed=1;
     for(int i=0;i<9;i++)cell_show(rows,i);
     wait_box(); way_out();
 }
-void load_say(const char *t){ char b[24]; snprintf(b,sizeof b,"%-20.20s",t); text(8,TY+TH+12,1,b,C_GREY); }
+void load_say(const char *t){ bar(t,STOP_KEYS); }
 void load_start(const char *title,int cell){ /* at once: the picture chosen in the grid (cell), or a grey box */
     char b[54],c[54]; load_end();
     has_thumb=cell>=0&&kept>>cell&1;
-    if(has_thumb){grow(cell); rect(0,0,LCD_W,TY,0); rect(0,TY+TH,LCD_W,LCD_H-TY-TH,0);}
-    else{lcd_bar(0,1,0); rect(0,TY,TW,TH,0x2104);}
-    plain(b,sizeof b,title,title+strlen(title)); fit(c,52,b); text(4,8,1,c,C_WHITE);
+    if(has_thumb){grow(cell); rect(0,0,LCD_W,TY,UI_PAPER); rect(0,TY+TH,LCD_W,LCD_H-TY-TH,UI_PAPER);}
+    else{lcd_bar(0,1,0); rect(0,TY,TW,TH,UI_GREY);}
+    plain(b,sizeof b,title,title+strlen(title)); fit(c,52,b); text(4,8,1,c,UI_INK);
     way_out();
     run_at(0,TY+TH,LCD_W); loading=1;
 }
 void load_step(int to){ /* how far the loading is, in pixels */
-    bar_fill=to; for(int x=0;x<to;x+=8)piece(x,to-x<8?to-x:8,0xF800);
+    bar_fill=to; for(int x=0;x<to;x+=8)piece(x,to-x<8?to-x:8,UI_INK);
 }
 #pragma GCC pop_options

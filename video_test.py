@@ -76,7 +76,7 @@ def test_the_youtube_clip():
     assert frames(log)[-1] > 60, log
 
 def test_pins_grid_one_picture_and_back():
-    log = app("2000:shot 100:enter 2000:shot 100:f 1000:l 1000:shot 100:s 1000:n 1000:q", "\x03cats", picture=OUT / "pin.jpg")
+    log = app("2000:shot 100:enter 2000:shot 100:f 1000:l 1000:shot 100:b 1000:n 1000:q", "\x03cats", picture=OUT / "pin.jpg")
     assert "GET /resource/" in log and log.count("GET /236x/") >= 7 and "GET /736x/" in log and "end 0" in log, log
 
 failed = 0

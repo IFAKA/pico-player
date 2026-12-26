@@ -3,6 +3,7 @@
  * The answer (400 KB) is read as it arrives, only the pictures' names are kept. A picture's file is kept in memory
  * (`file`) and read again for every view (pjpeg.h): its pixels would not fit. */
 #include "pjpeg.h"
+#include "ui.h"
 #ifndef PINS_LINK
 #include "lcd.h"
 #endif
@@ -79,7 +80,7 @@ static void pin_wait(void){ /* until the answer is whole, or 8 s of silence */
 static const char *net_name,*net_pass;
 static int pin_link(void){ /* 1 = the Wi-Fi is up; waits for it, saying so once */
     if(cyw43_tcpip_link_status(&cyw43_state,CYW43_ITF_STA)==CYW43_LINK_UP)return 1;
-    printf("pins: Wi-Fi lost, joining again\n"); status("RECONNECTING"); drop();
+    printf("pins: Wi-Fi lost, joining again\n"); status("reconnecting..."); drop();
     for(int i=0;i<3;i++){ /* a half-joined radio stays so: leave first */
         cyw43_wifi_leave(&cyw43_state,CYW43_ITF_STA);
         cyw43_arch_wifi_connect_async(net_name,net_pass[0]?net_pass:NULL,net_pass[0]?CYW43_AUTH_WPA2_MIXED_PSK:CYW43_AUTH_OPEN);
@@ -118,7 +119,7 @@ static void pin_push(int x,int y,int w){ /* pline, the screen takes the high byt
     for(int i=0;i<w;i++)pline[i]=pline[i]>>8|pline[i]<<8;
     lcd_blit(x,y,w,1,(const uint8_t*)pline);
 }
-static void busy(const char *s){ text(2,2,1,s,0xFFFF); }
+static void busy(const char *s){ bar(s,""); }
 static struct {int x,y,w,h,sx,sy,ow,oh,tw,th,vx,vy,next,x0,x1,y1,den;} v; /* where on screen, what of the picture */
 static void cell_row(void *u,int y,const uint16_t *p){ cyw43_arch_poll(); memcpy(pline,p,v.w*2); pin_push(v.x,v.y+y-v.sy,v.w); }
 #define CW 104
@@ -135,7 +136,7 @@ static void cell_pic(int i,int at){ /* the middle of picture `at` in cell i */
     int den=w/2>=CW?2:1,ow=(w+den-1)/den,oh=(h+den-1)/den;
     v.w=ow<CW?ow:CW; int ch=oh<CH?oh:CH; v.sy=(oh-ch)/2;
     v.x=cellx(i)+(CW-v.w)/2; v.y=celly(i)+(CH-ch)/2;
-    rect(cellx(i),celly(i),CW,CH,0);
+    rect(cellx(i),celly(i),CW,CH,UI_PAPER);
     pj_draw(file,file_len,IDX,den,(ow-v.w)/2,v.sy,v.w,ch,pictures,ARENA,cell_row,0);
 }
 /* A new view is made off the screen, so the old one stays until all of it is there: brightness for every dot, colour
@@ -159,8 +160,8 @@ static void view_row(void *u,int y,const uint8_t *yy,const uint8_t *cb,int hb,co
     }
 }
 static void view_show(void){ /* the frame, to the screen */
-    if(v.x){rect(0,0,v.x,LCD_H,0); rect(v.x+v.w,0,LCD_W-v.x-v.w,LCD_H,0);}
-    if(v.y){rect(0,0,LCD_W,v.y,0); rect(0,v.y+v.h,LCD_W,LCD_H-v.y-v.h,0);}
+    if(v.x){rect(0,0,v.x,LCD_H,UI_PAPER); rect(v.x+v.w,0,LCD_W-v.x-v.w,LCD_H,UI_PAPER);}
+    if(v.y){rect(0,0,LCD_W,v.y,UI_PAPER); rect(0,v.y+v.h,LCD_W,LCD_H-v.y-v.h,UI_PAPER);}
     for(int y=0;y<v.h;y++){
         const uint8_t *yy=FY+y*VW,*cb=FCB+y/2*(VW/2),*cr=FCR+y/2*(VW/2);
         for(int x=0;x<v.w;x+=2){ /* one colour for two dots */
@@ -234,7 +235,7 @@ static int view(int at){
         int fit=got&&w*VH<=h*VW?w*VH/h:VW,widths[5],n=1,z=0,cx=500,cy=500;
         widths[0]=fit;
         for(int k=0;got&&k<4;k++){int t=k==0?VW:k==1?VW*3/2:k==2?w:w*3/2; if(t>widths[n-1]&&(k<3||w<600)&&t<=w*3/2)widths[n++]=t;}
-        if(!got){lcd_bar(0,1,0); text(4,LCD_H/2-10,2,"cannot show this one",0xFFFF); text(4,LCD_H/2+16,1,"s back   a/; previous/next",0x8410);}
+        if(!got){lcd_bar(0,1,0); bar("cannot show this one","n next  p previous  b back");}
         int tx=v.vx,ty=v.vy,steps=0; uint32_t from=0;
         for(;;){
             cyw43_arch_poll();
@@ -245,7 +246,7 @@ static int view(int at){
                 steps=0; sleep_ms(2); continue;
             }
             if(c=='q'||c==3)back_to_os();
-            if(c=='s'||c=='b'||c==27||c=='\r'||(c=='d'&&!z)){lcd_bar(0,1,0); return at;}
+            if(c=='b'||c==27||c=='\r'||(c=='d'&&!z)){lcd_bar(0,1,0); return at;}
             if((c==';'||c=='n')&&at+1<npins){at++; break;}
             if((c=='a'||c=='p')&&at){at--; break;}
             if(!got)continue;
@@ -269,23 +270,23 @@ static int view(int at){
 }
 #ifndef PINS_LINK
 static void pins_fail(const char *why){
-    load_end(); lcd_bar(0,1,0); notice(why);
+    load_end(); lcd_bar(0,1,0); bar(why,"q quit");
     for(int i=0;i<3;i++){printf("pins failed: %s\n",why); sleep_ms(1000);}
     back_to_os();
 }
 #endif
-static void pins_wait(void){ load_end(); lcd_bar(0,1,0); for(int i=0;i<6;i++)rect(cellx(i),celly(i),CW,CH,0x2104); wait_box(); }
+static void pins_wait(void){ load_end(); lcd_bar(0,1,0); for(int i=0;i<6;i++)rect(cellx(i),celly(i),CW,CH,UI_GREY); wait_box(); }
 static void pins_loop(char *words);
 #ifndef PINS_LINK
 static void pins_run(const char *ssid,const char *pass){ /* never returns */
     static char words[sizeof query];
     pinning=1; net_name=ssid; net_pass=pass; strcpy(words,query+1);
-    pins_wait(); status("JOINING WI-FI");
+    pins_wait(); status("joining Wi-Fi...");
     file=malloc(FILE_MAX); if(!file)pins_fail("out of memory"); /* before Wi-Fi breaks the memory into pieces */
     if(!pico_radio_on())pins_fail("Wi-Fi radio failed");
-    keyboard_on(); status("JOINING WI-FI");
+    keyboard_on(); status("joining Wi-Fi...");
     int started=!words[0]&&!wifi_fast_join(ssid,pass),bad=1;
-    if(!words[0]){ ask_words(0); strcpy(words,query+1); pins_wait(); status("JOINING WI-FI"); }
+    if(!words[0]){ ask_words(0); strcpy(words,query+1); pins_wait(); status("joining Wi-Fi..."); }
     for(int i=0;i<4&&bad;i++){bad=join(ssid,pass,15000,started&&!i); if(bad)sleep_ms(1000);}
     if(bad)pins_fail("Wi-Fi did not join");
     cyw43_wifi_pm(&cyw43_state,CYW43_NONE_PM);
@@ -296,19 +297,19 @@ static void pins_run(const char *ssid,const char *pass){ /* never returns */
 #endif
 static void pins_loop(char *words){ /* never returns */
     for(;;){
-        status("SEARCHING");
+        status("searching...");
         pin_search(words);
         printf("pins: %d for %s\n",npins,words);
         if(!npins)pins_fail("nothing found");
         int sel=0,page=0,drawn=0,again=0,asleep=kb_asleep()&&!kb_skip,held=-1; unsigned done=0;
-        if(asleep)wait_say("KEYBOARD IS OFF","OR ASLEEP"); else load_end();
+        if(asleep)wait_say("keyboard is off","or asleep"); else load_end();
         while(!again){
             int first=page*6,n=npins-first<6?npins-first:6;
             if(!drawn&&!asleep){ /* what came in beside the waiting box stays */
-                drawn=1; rect(cellx(1),celly(0)+CH,CW,2,0);
-                for(int i=0;i<6;i++)if(!(done>>i&1))rect(cellx(i),celly(i),CW,CH,i<n?0x2104:0);
-                char s[60]; snprintf(s,sizeof s,"page %d/%d  Enter open  a/; page  / search  q quit",page+1,(npins+5)/6);
-                text(4,LCD_H-9,1,s,0x8410); cell_frame(sel,0x07FF);
+                drawn=1; rect(cellx(1),celly(0)+CH,CW,2,UI_PAPER);
+                for(int i=0;i<6;i++)if(!(done>>i&1))rect(cellx(i),celly(i),CW,CH,i<n?UI_GREY:UI_PAPER);
+                char s[16]; snprintf(s,sizeof s,"page %d/%d",page+1,(npins+5)/6);
+                bar(s,"enter open  n next  / search  q quit"); cell_frame(sel,UI_INK);
             }
             cyw43_arch_poll();
             int c=held>=0?held:key(),to=sel,pick=-1,turn=0; held=-1;
@@ -327,7 +328,7 @@ static void pins_loop(char *words){ /* never returns */
             else if(c=='k'&&sel>=3)to=sel-3;
             else if(c=='j'&&sel+3<n)to=sel+3;
             if(turn){ page+=turn; sel=to==sel?0:to; lcd_bar(0,1,0); drawn=0; done=0; continue; }
-            if(to!=sel){cell_frame(sel,0); cell_frame(to,0x07FF); sel=to;}
+            if(to!=sel){cell_frame(sel,UI_PAPER); cell_frame(to,UI_INK); sel=to;}
             if(pick>=0){ int at=view(first+pick); page=at/6; sel=at%6; drawn=0; done=0; continue; }
             if(c<0){ /* no key waiting: the next picture */
                 int i=0; while(i<n&&(done>>i&1||(asleep&&i%3==1)))i++; /* the box is over the middle column */

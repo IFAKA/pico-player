@@ -33,7 +33,7 @@ static void keyboard_call(void){
 static void keyboard_on(void){
     uint32_t from=time_us_32(); int s;
     bt_boot(); if(!kb_asleep())return;
-    status("CONNECTING KEYBOARD"); gap_set_page_timeout(0x1000); keyboard_call();
+    status("connecting keyboard..."); gap_set_page_timeout(0x1000); keyboard_call();
     while((s=plat_bt_now())==PLAT_BT_JOINING&&time_us_32()-from<5000000){cyw43_arch_poll(); sleep_ms(2);}
     printf("keyboard %s in %u ms\n",s==PLAT_BT_UP?"up":"silent",(unsigned)(time_us_32()-from)/1000);
 }
@@ -68,8 +68,7 @@ static void loading_keys(void);
 static void idle(void){ cyw43_arch_poll(); if(song_on){watchdog_update(); sound_poll();} } /* while waiting for the network */
 static int pics,gridded,pinning; /* fetching a picture; showing the grid; Pinterest (pins.h) */
 static void end(const char *why){ /* leave the reason on screen for 3 s, then back to the list, or to picoos */
-    load_end(); lcd_bar(0,1,0); lcd_bar(1,1,0xF800); notice(why);
-    text(4,LCD_H-30,1,"going back...   q quit",0x7C72);
+    char b[54]; snprintf(b,sizeof b,"%s: %s",pinning?"pins":is_music?"music":"yt",why); load_end(); lcd_bar(0,1,0); bar(b,"q quit");
     for(int i=0;i<3;i++){printf("video failed: %s\n",why); sleep_ms(1000); check_quit();}
     if(gridded||pinning)back_to_os(); /* the grid itself failed: going back to it would go round for ever */
     back_after_error();
@@ -388,8 +387,8 @@ const char *stream_mode(int key){
     unsigned m=MODES;
     if(key=='r')m=(m&~3u)|((m&3)+1)%3; else m=((m^4)&0x7f)|time_us_32()<<8; /* a new order each time it is turned on */
     MODES=m;
-    if(key=='s')return m&4?"SHUFFLE ON":"SHUFFLE OFF";
-    return (m&3)==1?"REPEAT SONG":(m&3)==2?"REPEAT ALL":"REPEAT OFF";
+    if(key=='s')return m&4?"shuffle on":"shuffle off";
+    return (m&3)==1?"repeat song":(m&3)==2?"repeat all":"repeat off";
 }
 void stream_about(int key){
     if(!is_music)return;
@@ -420,7 +419,7 @@ static void save_all(void){
     restore_interrupts(irq);
 }
 static void resolve(void){ /* ask /player for the url of the video (it replaces url, then host and path point into it), or /search for a page of the list */
-    status(resolving==1?"ASKING YOUTUBE":"SEARCHING"); if(resolving==1)ytp_reset(); start();
+    status(resolving==1?"asking YouTube...":"searching..."); if(resolving==1)ytp_reset(); start();
     absolute_time_t limit;
     do{
         limit=make_timeout_time_ms(30000);
@@ -531,7 +530,7 @@ static int page_kept(void){ /* this page was saved beside the last one: no new s
 }
 /* Music. Its query is \x02 and more (ytsearch.h); the way back is all the queries before it, each after a \x1e. */
 static void music_go(void){ /* the list of the query, or if that fails the one on screen again */
-    qpage=0; gridded=0; grid_wait(0); status("SEARCHING"); search_page();
+    qpage=0; gridded=0; grid_wait(0); status("searching..."); search_page();
 }
 static void music_into(int kind,const char *id,int idn,const char *name){ /* \x06 inside an album, artist or playlist; \x07 / \x0e the album / artist of a song */
     char next[96]; const char *back=query+1;
@@ -587,9 +586,9 @@ static void browse(void){ /* until a video or a song is chosen: then url, host a
         gridded=1;
         const char *rows=saved_rows();
         int n=rows?grid_draw(rows,qpage):0,sel=0,next=0,pick=-1,step=0,other=0,asleep=kb_asleep()&&!kb_skip;
-        if(!n){ if(!qpage)end("nothing found"); qpage--; status("NOTHING MORE"); search_page(); continue; }
+        if(!n){ if(!qpage)end("nothing found"); qpage--; status("nothing more"); search_page(); continue; }
         stream_reconnects=0;
-        if(asleep)wait_say("KEYBOARD IS OFF","OR ASLEEP"); else grid_wake(rows,qpage);
+        if(asleep)wait_say("keyboard is off","or asleep"); else grid_wake(rows,qpage);
         while(pick<0&&!step&&!other){
             cyw43_arch_poll();
             int c=key(),to=sel;
@@ -623,7 +622,7 @@ static void browse(void){ /* until a video or a song is chosen: then url, host a
             }
         }
         if(other)continue;
-        if(step){qpage+=step; if(!page_kept()){grid_wait(0); status("SEARCHING"); search_page();} continue;}
+        if(step){qpage+=step; if(!page_kept()){grid_wait(0); status("searching..."); search_page();} continue;}
         static char link[64];
         if(query[0]==2&&music_key('\r',rows,pick))continue; /* an album, artist or playlist opens */
         if(!grid_link(rows,pick,link,sizeof link)||!strstr(link,"v="))continue;
@@ -660,9 +659,9 @@ static void open_address(void){ /* from what is wanted to its first byte */
     if(resolving==1&&is_music&&!song_on)song_check();
     if(resolving==1&&is_music&&from_inside())song_version();
     if(resolving==1&&song_on)cover_fetch();
-    if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(LCD_W*3/4); status("FINDING VIDEO"); lookup();}
+    if(resolving==1){lookup(); resolve(); if(loading_screen())load_step(LCD_W*3/4); status("finding video..."); lookup();}
     start();
-    status(song_on?"LOADING":"LOADING VIDEO");
+    status(song_on?"loading...":"loading video...");
     while(!body){watchdog_update(); stream_poll(); loading_keys(); if(song_on)sound_poll();} /* the handshake needs the most memory: do it before the decoder */
     if(loading_screen())load_step(LCD_W);
 }
@@ -682,7 +681,7 @@ int stream_song_move(int how){
     memcpy(vid,id+2,11); memcpy(ask,id+2,11); snprintf(url,sizeof url,"%s",hop_to);
     track_title[0]=track_by[0]=track_next[0]=0; queued_now=0; remember();
     resolving=1; yres=0; strcpy(host,yth_host); path=ytp_path;
-    status("LOADING"); open_address(); return 1;
+    status("loading..."); open_address(); return 1;
 }
 void stream_open(void){
     const char *saved=(const char*)IN_FLASH(URL_AT)+4;
@@ -715,7 +714,7 @@ void stream_open(void){
     int go_on=watchdog_hw->scratch[3]==GO_ON_MAGIC;
     if(!asks){
         if(grid_only)grid_wait(saved_rows()); else if(!searching||go_on)load_start(track_title,-1); else grid_wait(0);
-        status("JOINING WI-FI");
+        status("joining Wi-Fi...");
     }
     if(!searching&&!grid_only){ /* a video: let the Mac open USB first (its sound), no longer than it takes */
         for(int i=0;i<250&&!stdio_usb_connected();i++){ if(i==80&&!tud_mounted())break; sleep_ms(10); } /* no computer there after 0.8 s: nobody to wait for */
@@ -723,9 +722,9 @@ void stream_open(void){
     }
     if(!pico_radio_on())end("Wi-Fi radio failed");
     if(asks)grid_wait(0);
-    keyboard_on(); if(!asks)status("JOINING WI-FI");
+    keyboard_on(); if(!asks)status("joining Wi-Fi...");
     int started=asks&&!wifi_fast_join(ssid,pass);
-    if(asks){ask_words(from_list); grid_wait(0); status("JOINING WI-FI");}
+    if(asks){ask_words(from_list); grid_wait(0); status("joining Wi-Fi...");}
     printf("joining %s\n",ssid);
     uint32_t join_from=to_ms_since_boot(get_absolute_time());
     int bad=1; /* right after the reboot the router may still hold the old link: a failed join is tried again */
@@ -735,7 +734,7 @@ void stream_open(void){
     }
     if(bad)end("Wi-Fi did not join");
     printf("wifi up in %u ms\n",(unsigned)(to_ms_since_boot(get_absolute_time())-join_from));
-    cyw43_wifi_pm(&cyw43_state,is_music?CYW43_PERFORMANCE_PM:CYW43_NONE_PM); /* the radio sleeps between a song's few bytes */ status("FINDING VIDEO");
+    cyw43_wifi_pm(&cyw43_state,is_music?CYW43_PERFORMANCE_PM:CYW43_NONE_PM); /* the radio sleeps between a song's few bytes */ status("finding video...");
 
     cfg=altcp_tls_create_config_client((const u8_t*)root_ca,sizeof root_ca);
     if(!cfg)end("secure link failed");
