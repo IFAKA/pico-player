@@ -348,7 +348,7 @@ static int resolve_both(void){
 }
 static void call_headphones(void){ /* before the video comes in: the call gets through while Wi-Fi is quiet. 15 s at most */
     static int unanswered; /* they are switched off: the next videos do not wait for them */
-    if(sound_state()==SOUND_GONE)sound_start(film_mem->speaker,sizeof film_mem->speaker);
+    if(sound_state()==SOUND_GONE)film_call(film_mem);
     if(unanswered)return;
     unsigned from=os->millis();
     if(sound_state()==SOUND_LOOKING)status("calling headphones...");

@@ -8,11 +8,15 @@ struct film { /* everything the sound needs: it stands where the decoder's arena
     short pcm[2048];                            /* first the frame as it came, then its sound */
     unsigned segoff[FILM_SEGS],segat[FILM_SEGS]; /* the file's index: byte, and sample */
     unsigned char box[4096];                    /* a moov or moof box of the sound's file */
-    unsigned char ring[8192];                   /* turns.h: the sound's bytes not taken yet */
+    unsigned char ring[8192] __attribute__((aligned(8))); /* turns.h: the sound's bytes not taken yet */
     unsigned char speaker[14336] __attribute__((aligned(8))); /* what waits for the headphones, about 0.3 s */
     char path[2048];                            /* the sound's address, after the server's name */
 } __attribute__((aligned(8)));
 enum { FILM_BOX, FILM_KEEP, FILM_INDEX, FILM_ENTRIES, FILM_SKIP, FILM_FRAMES };
+_Static_assert(offsetof(struct film,speaker)==offsetof(struct film,ring)+8192,"the two are one block when sent as it is");
+static void film_call(struct film *m){ /* MEASURING: sent as it is, `ring` stands idle: the headphones' reserve takes it */
+    if(os->sound_aac(0,0))sound_start(m->ring,sizeof m->ring+sizeof m->speaker); else sound_start(m->speaker,sizeof m->speaker);
+}
 static struct {
     struct film *m; unsigned have,left; /* of a moov or moof box; bytes left of the box we are in */
     int state,moov,open,bad; volatile int broken; int ended,started;

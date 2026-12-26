@@ -545,7 +545,7 @@ static int run(const struct core *core,const char *words){
             sound_volume(mode.volume*10);
         }
     }else{
-        sound_start(film_mem->speaker,sizeof film_mem->speaker);
+        film_call(film_mem);
         if(sound_state()!=SOUND_NONE){phones=1; sound_volume(mode.volume*10);}
     }
     if(!songs){
