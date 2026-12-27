@@ -211,11 +211,13 @@ int grid_draw(const char *rows,int page){ /* everything but the pictures: it can
 }
 void grid_pic(int i,const unsigned char *jpg,unsigned n){
     if(!thumb_read(jpg,n))return;
-    /* a 4:3 picture holds the 16:9 one between two black bars */
-    int w=T->w,h=T->h_,used=w*9/16<h?w*9/16:h,top=(h-used)/2;
-    for(int y=0;y<PH;y++){
-        const uint16_t *from=T->px+(top+y*used/PH)*w;
-        for(int x=0;x<PW;x++)T->small[i][y][x]=from[x*w/PW];
+    /* a 4:3 picture holds the 16:9 one between two black bars; any other shape (a cover) is shown whole, black round it */
+    int w=T->w,h=T->h_,used=w*3==h*4?w*9/16:h,top=(h-used)/2,sw=PW,sh=PH;
+    if(used==h){ if(w*PH<h*PW)sw=w*PH/h; else sh=h*PW/w; if(!sw)sw=1; if(!sh)sh=1; }
+    int left=(PW-sw)/2,over=(PH-sh)/2; memset(T->small[i],0,sizeof T->small[i]);
+    for(int y=0;y<sh;y++){
+        const uint16_t *from=T->px+(top+y*used/sh)*w;
+        for(int x=0;x<sw;x++)T->small[i][over+y][left+x]=from[x*w/sw];
     }
     kept|=1u<<i; if(!dimmed||i!=4)small_show(i);
 }

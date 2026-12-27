@@ -90,7 +90,6 @@ static void pin_push(int x,int y,int w){ /* pline, the screen takes the high byt
 }
 static void busy(const char *s){ bar(s,""); }
 static struct {int x,y,w,h,sx,sy,ow,oh,tw,th,vx,vy,next,x0,x1,y1,den;} v; /* where on screen, what of the picture */
-static void cell_row(void *u,int y,const uint16_t *p){ memcpy(pline,p,v.w*2); pin_push(v.x,v.y+y-v.sy,v.w); }
 #define CW 104
 #define CH 112
 static int cellx(int i){return (LCD_W-VW)/2+2+i%3*106;}
@@ -99,14 +98,27 @@ static void cell_frame(int i,int colour){
     int x=cellx(i)-2,y=celly(i)-1;
     rect(x,y,CW+4,1,colour); rect(x,y+CH+1,CW+4,1,colour); rect(x,y,2,CH+2,colour); rect(x+CW+2,y,2,CH+2,colour);
 }
-static void cell_pic(int i,int at){ /* the middle of picture `at` in cell i */
+#define SUM_BYTES (CW*4*2) /* one row of a cell being added up: red, green, blue, how many */
+#define SUM ((uint16_t (*)[4])(pictures+PJ_MEM-SUM_BYTES))
+static void cell_row(void *u,int y,const uint16_t *p){ /* every dot of the cell is the average of the picture's dots under it */
+    for(int x=0;x<v.ow;x++){ uint16_t *s=SUM[x*v.tw/v.ow]; s[0]+=p[x]>>11; s[1]+=p[x]>>5&63; s[2]+=p[x]&31; s[3]++; }
+    int row=y*v.th/v.oh; if(y+1<v.oh&&(y+1)*v.th/v.oh==row)return;
+    for(int x=0;x<v.tw;x++){ uint16_t *s=SUM[x]; int n=s[3],h=n/2; pline[x]=(uint16_t)((s[0]+h)/n<<11|(s[1]+h)/n<<5|(s[2]+h)/n); }
+    pin_push(v.x,v.y+row,v.tw); memset(SUM,0,SUM_BYTES);
+}
+static void cell_pic(int i,int at){ /* all of picture `at` in cell i, as big as fits */
     int w,h;
     if(!pin_fetch(at,"236x")||!pj_size(file,file_len,pictures,PJ_MEM,&w,&h)||pj_index(file,file_len,pictures,PJ_MEM,IDX,idx_cap)!=1)return;
-    int den=w/2>=CW?2:1,ow=(w+den-1)/den,oh=(h+den-1)/den;
-    v.w=ow<CW?ow:CW; int ch=oh<CH?oh:CH; v.sy=(oh-ch)/2;
-    v.x=cellx(i)+(CW-v.w)/2; v.y=celly(i)+(CH-ch)/2;
+    v.tw=w; v.th=h; /* a small one stays as it is */
+    if(v.tw>CW){v.tw=CW; v.th=h*CW/w;}
+    if(v.th>CH){v.th=CH; v.tw=w*CH/h;}
+    if(!v.tw)v.tw=1; if(!v.th)v.th=1;
+    int den=8; while(den>1&&(w/den<v.tw||h/den<v.th))den/=2;
+    v.ow=(w+den-1)/den; v.oh=(h+den-1)/den;
+    v.x=cellx(i)+(CW-v.tw)/2; v.y=celly(i)+(CH-v.th)/2;
     rect(cellx(i),celly(i),CW,CH,UI_PAPER);
-    pj_draw(file,file_len,IDX,den,(ow-v.w)/2,v.sy,v.w,ch,pictures,PJ_MEM,cell_row,0);
+    memset(SUM,0,SUM_BYTES);
+    pj_draw(file,file_len,IDX,den,0,0,v.ow,v.oh,pictures,PJ_MEM-SUM_BYTES,cell_row,0);
 }
 /* A new view is made off the screen, so the old one stays until all of it is there: brightness for every dot, colour
  * for every 2x2 (as the file has it), at the start of pictures. The decoder gets what is left. */

@@ -497,8 +497,8 @@ static int browse(int *cell){
         if(next<n){ /* no key waiting: the next picture */
             char link[200],at[180]=""; const char *id=NULL,*from="i.ytimg.com"; unsigned len;
             if(grid_link(list,next,link,sizeof link))id=link[0]=='b'?strchr(link,' '):strstr(link,"v=");
-            if(id&&link[0]=='b'&&id[1]!='i'){ /* a cover: as wide as the others, cut to the cell's shape, never progressive */
-                from=id[1]=='l'?"lh3.googleusercontent.com":"yt3.googleusercontent.com"; snprintf(at,sizeof at,"/%s=w120-h68-p-l80-rj",id+2);
+            if(id&&link[0]=='b'&&id[1]!='i'){ /* a cover: all of it, as big as fits a cell, never progressive */
+                from=id[1]=='l'?"lh3.googleusercontent.com":"yt3.googleusercontent.com"; snprintf(at,sizeof at,"/%s=w100-h56-l80-rj",id+2);
             }else if(id)snprintf(at,sizeof at,"/vi/%.11s/default.jpg",id+2);
             if(at[0]&&os->wifi_state()==PLAT_WIFI_UP&&(len=picture(from,at)))grid_pic(next,ring,len);
             next++;
